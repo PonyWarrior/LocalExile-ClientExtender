@@ -4431,16 +4431,11 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     }
 
     // nm_ui_combobox_is_open is a plain export (no ABI table slot), so an older shim simply lacks it.
-    private static readonly delegate* unmanaged[Cdecl]<void*, int*, NmStatus> s_comboBoxIsOpen = ResolveComboBoxIsOpen();
+    private static readonly delegate* unmanaged[Cdecl]<void*, int*, NmStatus> s_comboBoxIsOpen =
+        (delegate* unmanaged[Cdecl]<void*, int*, NmStatus>)ResolveClientHostExport("nm_ui_combobox_is_open");
 
     // Internal test seam so unit tests can drive TryGetNativeUiComboBoxOpen without the native shim.
     internal delegate* unmanaged[Cdecl]<void*, int*, NmStatus> ComboBoxIsOpenOverride { get; set; }
-
-    private static delegate* unmanaged[Cdecl]<void*, int*, NmStatus> ResolveComboBoxIsOpen() =>
-        NativeLibrary.TryLoad("LocalExile.ClientHost.dll", out nint module) &&
-        NativeLibrary.TryGetExport(module, "nm_ui_combobox_is_open", out nint export)
-            ? (delegate* unmanaged[Cdecl]<void*, int*, NmStatus>)export
-            : null;
 
     /// <inheritdoc/>
     public bool TryGetNativeUiComboBoxOpen(nint comboBoxControl, out bool open)

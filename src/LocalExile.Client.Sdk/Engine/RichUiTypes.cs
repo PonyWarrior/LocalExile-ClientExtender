@@ -164,7 +164,11 @@ public interface IComboBox : IUiControl
     /// now closed; <c>false</c> when it was not open or could not be closed (no native control, or a host or native
     /// shim older than this method).
     /// </summary>
-    /// <remarks>Call on the game thread (from a UI event, key handler or frame callback).</remarks>
+    /// <remarks>
+    /// Call on the game thread (from a UI event, key handler or frame callback). The game commits the item highlighted
+    /// in the list as it closes, so <see cref="SelectionChanged"/> can be raised before this returns. Afterwards no
+    /// control has the UI focus (a real click elsewhere gives it to the clicked control).
+    /// </remarks>
     bool CloseDropDown() => false;
 
     /// <summary>

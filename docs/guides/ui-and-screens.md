@@ -222,7 +222,7 @@ list.AddItem(row, userData: 12);
 
 `IComboBox.IsDropDownOpen` tells whether the combo box's list is open right now, so a mod no longer has to guess it from clicks. The game closes the list when an item is picked, when the combo box is clicked again, and on a click elsewhere. It reads `false` for a combo box without a native control, on hosts older than the property, and when the native shim is older than the host.
 
-`IComboBox.CloseDropDown()` closes an open list from code (for example when the mod's window hides or a hotkey acts on the selection), the same way a click elsewhere does: the combo box loses the UI focus. It returns `true` when the list was open and is now closed. `IComboBox.DropDownHeight` reads or sets the list height in the same virtual units as the `.ui` `drop_height` property (default 100), so a combo box made with `CreateComboBox` can get a taller list too; set it while the list is closed.
+`IComboBox.CloseDropDown()` closes an open list from code (for example when the mod's window hides or a hotkey acts on the selection), the same way a click elsewhere does: the combo box loses the UI focus. It returns `true` when the list was open and is now closed. The game commits the highlighted item as it closes, so `SelectionChanged` can be raised inside the call, and afterwards no control has the UI focus. `IComboBox.DropDownHeight` reads or sets the list height in the same virtual units as the `.ui` `drop_height` property (default 100), so a combo box made with `CreateComboBox` can get a taller list too; set it while the list is closed.
 
 ### Composite Item Grids (`IUiItemGrid`) — Wishlist #13
 

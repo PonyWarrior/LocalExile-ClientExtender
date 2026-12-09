@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using LocalExile.Client.Host;
@@ -197,5 +198,55 @@ public sealed class ComboBoxDropDownCloseAndHeightTests
         Assert.False(bridge.TrySetNativeUiComboBoxDropHeight(nint.Zero, 120));
         Assert.False(bridge.TrySetNativeUiComboBoxDropHeight(0x1000, 0));
         Assert.Equal(0, s_calls);
+    }
+
+    // What a mod sees on a host built before these members: the SDK defaults. Every other member throws.
+    [Fact]
+    public void SdkDefaultsWhenTheHostLacksTheMembers()
+    {
+        IComboBox old = OldHostComboBox.Create();
+        Assert.False(old.CloseDropDown());
+        Assert.Equal(0, old.DropDownHeight);
+        old.DropDownHeight = 120;
+        Assert.Equal(0, old.DropDownHeight);
+        Assert.Throws<ArgumentOutOfRangeException>(() => old.DropDownHeight = 0);
+        Assert.Throws<ArgumentOutOfRangeException>(() => old.DropDownHeight = -5);
+    }
+
+    // A type compiled before these members existed: it implements only the abstract interface members (each throws),
+    // so the default interface members run their SDK bodies. DispatchProxy can't stand in: it also overrides defaults.
+    private static class OldHostComboBox
+    {
+        public static IComboBox Create()
+        {
+            var module = System.Reflection.Emit.AssemblyBuilder
+                .DefineDynamicAssembly(new AssemblyName("OldHostComboBox"), System.Reflection.Emit.AssemblyBuilderAccess.Run)
+                .DefineDynamicModule("OldHostComboBox");
+            var type = module.DefineType("OldHostComboBox", TypeAttributes.Public | TypeAttributes.Sealed);
+            ConstructorInfo notSupported = typeof(NotSupportedException).GetConstructor(Type.EmptyTypes)!;
+            foreach (Type iface in typeof(IComboBox).GetInterfaces().Append(typeof(IComboBox)))
+            {
+                type.AddInterfaceImplementation(iface);
+                foreach (MethodInfo m in iface.GetMethods().Where(m => m.IsAbstract))
+                {
+                    var impl = type.DefineMethod(
+                        iface.FullName + "." + m.Name,
+                        MethodAttributes.Private | MethodAttributes.Virtual | MethodAttributes.Final | MethodAttributes.HideBySig | MethodAttributes.NewSlot,
+                        m.ReturnType,
+                        [.. m.GetParameters().Select(p => p.ParameterType)]);
+                    if (m.IsGenericMethodDefinition)
+                    {
+                        _ = impl.DefineGenericParameters([.. m.GetGenericArguments().Select(a => a.Name)]);
+                    }
+
+                    var il = impl.GetILGenerator();
+                    il.Emit(System.Reflection.Emit.OpCodes.Newobj, notSupported);
+                    il.Emit(System.Reflection.Emit.OpCodes.Throw);
+                    type.DefineMethodOverride(impl, m);
+                }
+            }
+
+            return (IComboBox)Activator.CreateInstance(type.CreateType())!;
+        }
     }
 }
