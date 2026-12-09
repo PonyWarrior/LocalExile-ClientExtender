@@ -56,8 +56,9 @@ public sealed class ControlUiTreeTests
             using var ctl = OverlayControlServer.Start(runtime, port: 0, explicitToken: new string('d', 40), tokenDirectory: tmpDir);
             using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{ctl.Port}") };
             http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ctl.BearerToken);
-            // No background frame pump: the test thread is the game thread, and GetAsync ticks frames until the answer
-            // comes, so UI setup and the route's reads never run at the same time.
+            // No background frame pump: GetAsync ticks frames until the answer comes, so UI setup and the route's reads never
+            // run at the same time. After each tick it clears the game-thread binding, so a request continuation that lands on
+            // the ticking pool thread can't run its read inline outside a frame.
             await body(runtime, bridge, http);
         }
         finally
@@ -71,11 +72,17 @@ public sealed class ControlUiTreeTests
         Task<(HttpStatusCode Status, JsonElement Json)> request = SendAsync(http, path);
         for (int i = 0; i < 500 && !request.IsCompleted; i++)
         {
-            runtime.TickFrame();
+            Tick(runtime);
             await Task.Delay(10);
         }
 
         return await request;
+    }
+
+    private static void Tick(ClientHostRuntime runtime)
+    {
+        runtime.TickFrame();
+        ((SimulatedNativeBridge)runtime.Bridge).ClearGameThreadBinding();
     }
 
     private static async Task<(HttpStatusCode Status, JsonElement Json)> SendAsync(HttpClient http, string path)
@@ -322,7 +329,7 @@ public sealed class ControlUiTreeTests
                 Assert.NotSame(request, await Task.WhenAny(request, Task.Delay(300)));
                 for (int i = 0; i < 200 && !request.IsCompleted; i++)
                 {
-                    runtime.TickFrame();
+                    Tick(runtime);
                     await Task.Delay(10);
                 }
 

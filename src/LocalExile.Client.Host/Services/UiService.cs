@@ -1475,7 +1475,8 @@ public sealed class UiService : IUiService
     private readonly Native.INativeBridge? _bridge;
     private readonly Dictionary<string, UiWindowNode> _windows = new(StringComparer.OrdinalIgnoreCase);
     // Windows mounted with CreateWindowInto and no id: not in _windows, tracked only so the ctl /ui route can reach them.
-    private readonly List<UiWindowNode> _unnamedEmbeddedWindows = [];
+    // Weak, so a window a mod detaches and drops is still collected; attached ones stay reachable through their parent.
+    private readonly List<WeakReference<UiWindowNode>> _unnamedEmbeddedWindows = [];
     private readonly HashSet<string> _compactSocketsOwners = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lock _gate = new();
     private TooltipService? _tooltips;
@@ -1512,16 +1513,29 @@ public sealed class UiService : IUiService
     /// (stock) control without passing another window: nested ones show up in their outer window's tree, and detached
     /// ones are not on screen (they stay tracked in case they are attached again). Not part of
     /// <see cref="OpenWindows"/>; host diagnostics only. Game thread only: parent links and open state change outside
-    /// <c>_gate</c>. Drops closed and destroyed windows from the tracked list.
+    /// <c>_gate</c>. Drops closed, destroyed and collected windows from the tracked list. Only the managed chain is checked:
+    /// a stock control the game unlinks from its tree without destroying it still counts as attached.
     /// </summary>
     internal IReadOnlyList<IUiWindow> GetUnnamedEmbeddedRootWindows()
     {
         lock (_gate)
         {
-            _unnamedEmbeddedWindows.RemoveAll(static w => w.IsDestroyed || !w.IsOpen);
-            return [.. _unnamedEmbeddedWindows.Where(static w => IsAttachedRoot(w))];
+            PruneUnnamedEmbeddedWindows();
+            var result = new List<IUiWindow>();
+            foreach (WeakReference<UiWindowNode> entry in _unnamedEmbeddedWindows)
+            {
+                if (entry.TryGetTarget(out UiWindowNode? w) && IsAttachedRoot(w))
+                {
+                    result.Add(w);
+                }
+            }
+
+            return result;
         }
     }
+
+    private void PruneUnnamedEmbeddedWindows() =>
+        _unnamedEmbeddedWindows.RemoveAll(static e => !e.TryGetTarget(out UiWindowNode? w) || w.IsDestroyed || !w.IsOpen);
 
     private static bool IsAttachedRoot(UiWindowNode window)
     {
@@ -1712,8 +1726,8 @@ public sealed class UiService : IUiService
             }
             else
             {
-                _unnamedEmbeddedWindows.RemoveAll(static w => w.IsDestroyed || !w.IsOpen);
-                _unnamedEmbeddedWindows.Add(window);
+                PruneUnnamedEmbeddedWindows();
+                _unnamedEmbeddedWindows.Add(new WeakReference<UiWindowNode>(window));
             }
         }
 
