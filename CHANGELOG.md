@@ -7,7 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
-- **ctl `GET /chat?after=<seq>&limit=<n>`:** the control server keeps the last 500 chat lines the client received (sender and text, numbered), so scripts can read command replies and server notices without OCR, and poll for new lines with `after`. `missed` says when lines were dropped before they were read. `##NM ` protocol lines are not logged and stay hidden; other lines are never hidden or changed.
+- **ctl `GET /chat?after=<seq>&limit=<n>`:** the control server keeps the last 500 chat lines the client received (sender and text, numbered), so scripts can read command replies and server notices without OCR, and poll for new lines with `after`. `missed` says when lines were dropped before they were read. Lines are cut at 4096 characters; private messages are included. `##NM ` protocol lines are not logged and are hidden; other lines are never hidden or changed.
+
+### Changed
+- **ctl and `##NM ` chat lines:** with the control server on (`LECE_CTL_PORT`), a `##NM ` line that no transport can decode is hidden, as the shim already does when no chat handler is registered; 1.6.11 showed it in that case.
 
 ## [1.6.11] - 2026-12-08
 

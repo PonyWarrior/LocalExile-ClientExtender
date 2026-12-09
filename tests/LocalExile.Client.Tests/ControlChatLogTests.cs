@@ -5,6 +5,8 @@ using System.Text.Json;
 using LocalExile.Client.Host;
 using LocalExile.Client.Host.Native;
 using LocalExile.Client.Host.Services;
+using LocalExile.Client.Sdk.Engine;
+using LocalExile.Client.Sdk.Protocol;
 using Xunit;
 
 namespace LocalExile.Client.Tests;
@@ -134,18 +136,64 @@ public sealed class ControlChatLogTests
     }
 
     [Fact]
-    public async Task DisposingTheServerStopsListening()
+    public void DisposingTheServerUnregistersTheChatInterceptor()
     {
+        // The default HostRuleset passive listener does not claim an undecodable ##NM line (1.6.11 shows it);
+        // ctl hides it while it runs, and after Dispose the line is back to the 1.6.11 behaviour.
         var bridge = new SimulatedNativeBridge();
         using var runtime = new ClientHostRuntime(bridge);
         runtime.Start();
+        Assert.False(bridge.SimulateIncomingChat("", "##NM env AAAA"));
         var ctl = OverlayControlServer.Start(runtime, port: 0, explicitToken: new string('c', 40));
         Assert.True(bridge.SimulateIncomingChat("", "##NM env AAAA"));
         ctl.Dispose();
-
-        // With no handler left the shim hides ##NM lines itself; the simulated bridge reports false.
         Assert.False(bridge.SimulateIncomingChat("", "##NM env AAAA"));
-        await Task.CompletedTask;
+    }
+
+    private sealed record Ping(int N);
+
+    [Fact]
+    public async Task ProtocolLinesStillReachTheChatFallbackTransport()
+    {
+        var bridge = new SimulatedNativeBridge();
+        using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions { TransportKind = NetTransportKind.ChatFallback });
+        runtime.Start();
+        using var ctl = OverlayControlServer.Start(runtime, port: 0, explicitToken: new string('c', 40));
+        using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{ctl.Port}") };
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ctl.BearerToken);
+        int got = 0;
+        using IDisposable sub = runtime.Router.CreateChannel("chat-test").On<Ping>(p => got = p.N);
+
+        string line = MessageCodec.EncodeServerChatEnvelope(new ModEnvelope("chat-test", nameof(Ping), "{\"N\":5}"));
+        Assert.StartsWith(MessageCodec.ServerChatPrefix, line, StringComparison.Ordinal);
+        Assert.True(bridge.SimulateIncomingChat("", line));
+        for (int i = 0; i < 20 && got == 0; i++)
+        {
+            runtime.TickFrame();
+        }
+
+        Assert.Equal(5, got);
+        Assert.Empty(Lines(await GetChatAsync(http)));
+    }
+
+    [Fact]
+    public async Task ChatCutsLongLinesAndNormalisesOddCursors()
+    {
+        await WithServerAsync(async (bridge, _, http) =>
+        {
+            bridge.SimulateIncomingChat("s", new string('x', 5000));
+            bridge.SimulateIncomingChat("s", "two");
+
+            JsonElement all = await GetChatAsync(http, "?after=-1");
+            Assert.False(all.GetProperty("missed").GetBoolean());
+            Assert.Equal(4096, Lines(all)[0].Text.Length);
+            Assert.Equal(2, Lines(all).Count);
+
+            JsonElement huge = await GetChatAsync(http, "?after=9223372036854775807");
+            Assert.False(huge.GetProperty("missed").GetBoolean());
+            Assert.Empty(Lines(huge));
+            Assert.Equal(2, huge.GetProperty("next").GetInt64());
+        });
     }
 
     [Fact]
