@@ -1474,6 +1474,8 @@ public sealed class UiService : IUiService
     private readonly UiControlRegistry _controlRegistry;
     private readonly Native.INativeBridge? _bridge;
     private readonly Dictionary<string, UiWindowNode> _windows = new(StringComparer.OrdinalIgnoreCase);
+    // Windows mounted with CreateWindowInto and no id: not in _windows, tracked only so the ctl /ui route can reach them.
+    private readonly List<UiWindowNode> _unnamedEmbeddedWindows = [];
     private readonly HashSet<string> _compactSocketsOwners = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lock _gate = new();
     private TooltipService? _tooltips;
@@ -1503,6 +1505,35 @@ public sealed class UiService : IUiService
     public IReadOnlyCollection<IUiWindow> OpenWindows
     {
         get { lock (_gate) { return [.. _windows.Values]; } }
+    }
+
+    /// <summary>
+    /// Open windows mounted with <see cref="CreateWindowInto"/> without a window id and not nested in another
+    /// window (those show up in their outer window's tree). Not part of <see cref="OpenWindows"/>; host diagnostics only.
+    /// </summary>
+    internal IReadOnlyList<IUiWindow> UnnamedEmbeddedRootWindows
+    {
+        get
+        {
+            lock (_gate)
+            {
+                _unnamedEmbeddedWindows.RemoveAll(static w => w.IsDestroyed || !w.IsOpen);
+                return [.. _unnamedEmbeddedWindows.Where(static w => !HasWindowAncestor(w))];
+            }
+        }
+    }
+
+    private static bool HasWindowAncestor(UiControlNode node)
+    {
+        for (UiControlNode? cur = node.Parent; cur is not null; cur = cur.Parent)
+        {
+            if (cur is UiWindowNode)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <inheritdoc/>
@@ -1675,6 +1706,11 @@ public sealed class UiService : IUiService
             if (!string.IsNullOrWhiteSpace(windowId))
             {
                 _windows[resolvedId] = window;
+            }
+            else
+            {
+                _unnamedEmbeddedWindows.RemoveAll(static w => w.IsDestroyed || !w.IsOpen);
+                _unnamedEmbeddedWindows.Add(window);
             }
         }
 

@@ -125,6 +125,57 @@ public sealed class ControlUiTreeTests
     });
 
     [Fact]
+    public Task UiReachesWindowsMountedWithoutAnId() => WithServerAsync(async (runtime, bridge, http) =>
+    {
+        // Mods like AllTheCommands mount their panel with CreateWindowInto(host, path, null): no OpenWindows entry.
+        bridge.EnableSimulatedNativeUi = true;
+        _ = runtime.FileOverlayService.RegisterVirtualTextFile("Metadata/UI/Mods/Test/Panel.ui", PanelUi);
+        IUiControl root = runtime.Ui.GetRootControl()!;
+        IUiControl host = runtime.Ui.CreateFrame(root, "mod_host");
+        IUiWindow panel = runtime.Ui.CreateWindowInto(host, "Metadata/UI/Mods/Test/Panel.ui", null);
+        // A row window nested in the panel stays in the panel's tree, not in the list.
+        IUiWindow row = runtime.Ui.CreateWindowInto(panel.Find("toolbar")!, "Metadata/UI/Mods/Test/Panel.ui", null);
+        Assert.Empty(runtime.Ui.OpenWindows);
+        panel.Find<ITextBox>("toolbar.search_box")!.Text = "portal";
+
+        (HttpStatusCode status, JsonElement json) = await GetAsync(http, "/ui");
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Equal(1, json.GetProperty("count").GetInt32());
+        JsonElement listed = json.GetProperty("windows")[0];
+        Assert.Equal("panel_root", listed.GetProperty("id").GetString());
+        Assert.True(listed.GetProperty("unnamed").GetBoolean());
+
+        (status, json) = await GetAsync(http, "/ui?window=PANEL_ROOT");
+        Assert.Equal(HttpStatusCode.OK, status);
+        JsonElement toolbar = Child(json.GetProperty("root"), "toolbar");
+        Assert.Equal("portal", Child(toolbar, "search_box").GetProperty("text").GetString());
+        Assert.Equal("Search commands", Child(Child(Child(toolbar, "panel_root"), "toolbar"), "caption").GetProperty("text").GetString());
+
+        // A named window with the same id wins the lookup and is listed as named.
+        IUiWindow named = LoadPanel(runtime, "panel_root");
+        named.Find<ITextBox>("toolbar.search_box")!.Text = "named";
+        (_, json) = await GetAsync(http, "/ui?window=panel_root");
+        Assert.Equal("named", Child(Child(json.GetProperty("root"), "toolbar"), "search_box").GetProperty("text").GetString());
+        (_, json) = await GetAsync(http, "/ui");
+        Assert.Equal(2, json.GetProperty("count").GetInt32());
+        Assert.Single(json.GetProperty("windows").EnumerateArray(), x => !x.GetProperty("unnamed").GetBoolean());
+        named.Close();
+
+        row.Close();
+        panel.Close();
+        // Destroying the host frame takes an unnamed window with it.
+        IUiControl host2 = runtime.Ui.CreateFrame(root, "mod_host2");
+        _ = runtime.Ui.CreateWindowInto(host2, "Metadata/UI/Mods/Test/Panel.ui", null);
+        (_, json) = await GetAsync(http, "/ui");
+        Assert.Equal(1, json.GetProperty("count").GetInt32());
+        host2.Destroy();
+        (_, json) = await GetAsync(http, "/ui");
+        Assert.Equal(0, json.GetProperty("count").GetInt32());
+        (status, _) = await GetAsync(http, "/ui?window=panel_root");
+        Assert.Equal(HttpStatusCode.NotFound, status);
+    });
+
+    [Fact]
     public Task UiTreeReportsTextStateAndLayoutLive() => WithServerAsync(async (runtime, sim, http) =>
     {
         IUiWindow win = LoadPanel(runtime, "atc_panel");

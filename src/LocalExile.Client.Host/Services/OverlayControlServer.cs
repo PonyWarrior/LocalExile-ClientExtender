@@ -659,20 +659,26 @@ public sealed class OverlayControlServer : IDisposable
         {
             return OnGameThreadAsync(() =>
             {
-                IUiWindow[] windows = [.. _runtime.Ui.OpenWindows.OrderBy(static x => x.Id, StringComparer.OrdinalIgnoreCase)];
+                (IUiWindow Window, bool Unnamed)[] windows =
+                [
+                    .. _runtime.Ui.OpenWindows.Select(static x => (x, false))
+                        .Concat(_runtime.Ui.UnnamedEmbeddedRootWindows.Select(static x => (x, true)))
+                        .OrderBy(static x => x.Item1.Id, StringComparer.OrdinalIgnoreCase),
+                ];
                 return (200, "OK", WriteJson(w =>
                 {
                     w.WriteStartObject();
                     w.WriteNumber("count", windows.Length);
                     w.WritePropertyName("windows");
                     w.WriteStartArray();
-                    foreach (IUiWindow win in windows)
+                    foreach ((IUiWindow win, bool unnamed) in windows)
                     {
                         w.WriteStartObject();
                         w.WriteString("id", win.Id);
                         w.WriteString("sourcePath", win.SourcePath);
                         w.WriteBoolean("open", win.IsOpen);
                         w.WriteBoolean("visible", win.Visible);
+                        w.WriteBoolean("unnamed", unnamed);
                         w.WriteEndObject();
                     }
 
@@ -689,7 +695,9 @@ public sealed class OverlayControlServer : IDisposable
 
         return OnGameThreadAsync(() =>
         {
-            IUiWindow? win = _runtime.Ui.GetWindow(windowId);
+            // Named windows win; an unnamed embedded window answers to its .ui root id (first match if several share it).
+            IUiWindow? win = _runtime.Ui.GetWindow(windowId)
+                ?? _runtime.Ui.UnnamedEmbeddedRootWindows.FirstOrDefault(x => string.Equals(x.Id, windowId, StringComparison.OrdinalIgnoreCase));
             if (win is null)
             {
                 return (404, "Not Found", """{"error":"window_not_found"}""");
