@@ -1508,32 +1508,35 @@ public sealed class UiService : IUiService
     }
 
     /// <summary>
-    /// Open windows mounted with <see cref="CreateWindowInto"/> without a window id and not nested in another
-    /// window (those show up in their outer window's tree). Not part of <see cref="OpenWindows"/>; host diagnostics only.
+    /// Open windows mounted with <see cref="CreateWindowInto"/> without a window id whose parent chain reaches a game
+    /// (stock) control without passing another window: nested ones show up in their outer window's tree, and detached
+    /// ones are not on screen (they stay tracked in case they are attached again). Not part of
+    /// <see cref="OpenWindows"/>; host diagnostics only. Game thread only: parent links and open state change outside
+    /// <c>_gate</c>. Drops closed and destroyed windows from the tracked list.
     /// </summary>
-    internal IReadOnlyList<IUiWindow> UnnamedEmbeddedRootWindows
+    internal IReadOnlyList<IUiWindow> GetUnnamedEmbeddedRootWindows()
     {
-        get
+        lock (_gate)
         {
-            lock (_gate)
-            {
-                _unnamedEmbeddedWindows.RemoveAll(static w => w.IsDestroyed || !w.IsOpen);
-                return [.. _unnamedEmbeddedWindows.Where(static w => !HasWindowAncestor(w))];
-            }
+            _unnamedEmbeddedWindows.RemoveAll(static w => w.IsDestroyed || !w.IsOpen);
+            return [.. _unnamedEmbeddedWindows.Where(static w => IsAttachedRoot(w))];
         }
     }
 
-    private static bool HasWindowAncestor(UiControlNode node)
+    private static bool IsAttachedRoot(UiWindowNode window)
     {
-        for (UiControlNode? cur = node.Parent; cur is not null; cur = cur.Parent)
+        UiControlNode top = window;
+        for (UiControlNode? cur = window.Parent; cur is not null; cur = cur.Parent)
         {
             if (cur is UiWindowNode)
             {
-                return true;
+                return false;
             }
+
+            top = cur;
         }
 
-        return false;
+        return top.IsNativeStockControl;
     }
 
     /// <inheritdoc/>

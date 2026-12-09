@@ -662,7 +662,7 @@ public sealed class OverlayControlServer : IDisposable
                 (IUiWindow Window, bool Unnamed)[] windows =
                 [
                     .. _runtime.Ui.OpenWindows.Select(static x => (x, false))
-                        .Concat(_runtime.Ui.UnnamedEmbeddedRootWindows.Select(static x => (x, true)))
+                        .Concat(_runtime.Ui.GetUnnamedEmbeddedRootWindows().Select(static x => (x, true)))
                         .OrderBy(static x => x.Item1.Id, StringComparer.OrdinalIgnoreCase),
                 ];
                 return (200, "OK", WriteJson(w =>
@@ -677,7 +677,7 @@ public sealed class OverlayControlServer : IDisposable
                         w.WriteString("id", win.Id);
                         w.WriteString("sourcePath", win.SourcePath);
                         w.WriteBoolean("open", win.IsOpen);
-                        w.WriteBoolean("visible", win.Visible);
+                        w.WriteBoolean("visible", IsShown(win));
                         w.WriteBoolean("unnamed", unnamed);
                         w.WriteEndObject();
                     }
@@ -697,14 +697,16 @@ public sealed class OverlayControlServer : IDisposable
         {
             // Named windows win; an unnamed embedded window answers to its .ui root id (first match if several share it).
             IUiWindow? win = _runtime.Ui.GetWindow(windowId)
-                ?? _runtime.Ui.UnnamedEmbeddedRootWindows.FirstOrDefault(x => string.Equals(x.Id, windowId, StringComparison.OrdinalIgnoreCase));
+                ?? _runtime.Ui.GetUnnamedEmbeddedRootWindows().FirstOrDefault(x => string.Equals(x.Id, windowId, StringComparison.OrdinalIgnoreCase));
             if (win is null)
             {
                 return (404, "Not Found", """{"error":"window_not_found"}""");
             }
 
             CameraState camera = _runtime.Bridge.GetCameraState();
+            bool parentShown = win.Parent is not { } parent || IsShown(parent);
             int budget = MaxUiTreeNodes;
+            bool truncated = false;
             return (200, "OK", WriteJson(w =>
             {
                 w.WriteStartObject();
@@ -712,8 +714,8 @@ public sealed class OverlayControlServer : IDisposable
                 w.WriteString("sourcePath", win.SourcePath);
                 w.WriteBoolean("open", win.IsOpen);
                 w.WritePropertyName("root");
-                WriteUiNode(w, win, camera, ref budget);
-                w.WriteBoolean("truncated", budget < 0);
+                WriteUiNode(w, win, parentShown, 1, camera, ref budget, ref truncated);
+                w.WriteBoolean("truncated", truncated);
                 w.WriteEndObject();
             }));
         }, ct);
@@ -722,20 +724,67 @@ public sealed class OverlayControlServer : IDisposable
     // Each node reads native text/visibility/rect, so a runaway tree (e.g. thousands of list rows) is cut off.
     private const int MaxUiTreeNodes = 5000;
 
-    private static void WriteUiNode(Utf8JsonWriter w, IUiControl c, CameraState camera, ref int budget)
+    // Two JSON levels per node; Utf8JsonWriter's default MaxDepth is 1000.
+    private const int MaxUiTreeDepth = 200;
+
+    // The window and every control above it are visible (a control's own Visible ignores hidden ancestors).
+    private static bool IsShown(IUiControl c)
+    {
+        for (IUiControl? cur = c; cur is not null; cur = cur.Parent)
+        {
+            if (!cur.Visible)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static void WriteUiNode(Utf8JsonWriter w, IUiControl c, bool parentShown, int depth, CameraState camera, ref int budget, ref bool truncated)
     {
         budget--;
-        UiRect rc = c.Rect;
-        w.WriteStartObject();
-        w.WriteString("id", c.Id);
-        w.WriteString("type", c.ControlType);
-        w.WriteString("path", c.Path);
-        w.WriteString("text", c.Text);
-        w.WriteBoolean("visible", c.Visible);
-        w.WriteBoolean("enabled", c.IsEnabled);
-        if (c is ICheckBox box)
+        string id = string.Empty;
+        string type, path, text;
+        bool visible, enabled;
+        bool? isChecked;
+        UiRect rc;
+        IUiControl[] children;
+        try
         {
-            w.WriteBoolean("checked", box.IsChecked);
+            id = c.Id;
+            type = c.ControlType;
+            path = c.Path;
+            text = c.Text;
+            visible = parentShown && c.Visible;
+            enabled = c.IsEnabled;
+            isChecked = c is ICheckBox box ? box.IsChecked : null;
+            rc = c.Rect;
+            children = [.. c.Children];
+        }
+        catch (Exception ex)
+        {
+            // One control that can't be read (a custom control's getter, a node destroyed mid-walk) doesn't fail the tree.
+            w.WriteStartObject();
+            w.WriteString("id", id);
+            w.WriteString("error", ex.GetType().Name + ": " + ex.Message);
+            w.WritePropertyName("children");
+            w.WriteStartArray();
+            w.WriteEndArray();
+            w.WriteEndObject();
+            return;
+        }
+
+        w.WriteStartObject();
+        w.WriteString("id", id);
+        w.WriteString("type", type);
+        w.WriteString("path", path);
+        w.WriteString("text", text);
+        w.WriteBoolean("visible", visible);
+        w.WriteBoolean("enabled", enabled);
+        if (isChecked is bool on)
+        {
+            w.WriteBoolean("checked", on);
         }
 
         w.WriteNumber("x", rc.X);
@@ -745,15 +794,22 @@ public sealed class OverlayControlServer : IDisposable
         WriteScreenRect(w, rc, camera);
         w.WritePropertyName("children");
         w.WriteStartArray();
-        foreach (IUiControl child in c.Children)
+        if (children.Length > 0 && depth >= MaxUiTreeDepth)
         {
-            if (budget <= 0)
+            truncated = true;
+        }
+        else
+        {
+            foreach (IUiControl child in children)
             {
-                budget = -1;
-                break;
-            }
+                if (budget <= 0)
+                {
+                    truncated = true;
+                    break;
+                }
 
-            WriteUiNode(w, child, camera, ref budget);
+                WriteUiNode(w, child, visible, depth + 1, camera, ref budget, ref truncated);
+            }
         }
 
         w.WriteEndArray();
