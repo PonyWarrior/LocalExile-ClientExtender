@@ -676,7 +676,7 @@ public sealed class OverlayControlServer : IDisposable
 
         lock (_chatLog)
         {
-            _chatLog.Enqueue(new ChatLogEntry(++_chatSeq, sender, text.Length > ChatLineMaxChars ? text[..ChatLineMaxChars] : text));
+            _chatLog.Enqueue(new ChatLogEntry(++_chatSeq, sender, CutLine(text)));
             if (_chatLog.Count > ChatLogCapacity)
             {
                 _chatLog.Dequeue();
@@ -684,6 +684,18 @@ public sealed class OverlayControlServer : IDisposable
         }
 
         return false;
+    }
+
+    private static string CutLine(string text)
+    {
+        if (text.Length <= ChatLineMaxChars)
+        {
+            return text;
+        }
+
+        // Never split a surrogate pair: a lone half breaks strict JSON readers.
+        int n = char.IsHighSurrogate(text[ChatLineMaxChars - 1]) ? ChatLineMaxChars - 1 : ChatLineMaxChars;
+        return text[..n];
     }
 
     private string BuildChatJson(long after, int limit)
@@ -695,7 +707,8 @@ public sealed class OverlayControlServer : IDisposable
         lock (_chatLog)
         {
             last = _chatSeq;
-            after = Math.Clamp(after, 0, last);
+            // A cursor beyond the newest line comes from an earlier client session: start again from the oldest line.
+            after = after < 0 || after > last ? 0 : after;
             missed = _chatLog.Count > 0 && after + 1 < _chatLog.Peek().Seq;
             foreach (ChatLogEntry e in _chatLog)
             {

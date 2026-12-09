@@ -90,9 +90,10 @@ public sealed class ControlChatLogTests
             Assert.Empty(Lines(none));
             Assert.Equal(5, none.GetProperty("next").GetInt64());
 
-            // A cursor from an earlier session (beyond the end) resets to the end instead of waiting forever.
+            // A cursor from an earlier session (beyond the end) starts again from the oldest line.
             JsonElement ahead = await GetChatAsync(http, "?after=99");
-            Assert.Empty(Lines(ahead));
+            Assert.Equal(5, Lines(ahead).Count);
+            Assert.Equal(1, Lines(ahead)[0].Seq);
             Assert.Equal(5, ahead.GetProperty("next").GetInt64());
 
             JsonElement clamped = await GetChatAsync(http, "?limit=0");
@@ -145,8 +146,15 @@ public sealed class ControlChatLogTests
         runtime.Start();
         Assert.False(bridge.SimulateIncomingChat("", "##NM env AAAA"));
         var ctl = OverlayControlServer.Start(runtime, port: 0, explicitToken: new string('c', 40));
-        Assert.True(bridge.SimulateIncomingChat("", "##NM env AAAA"));
-        ctl.Dispose();
+        try
+        {
+            Assert.True(bridge.SimulateIncomingChat("", "##NM env AAAA"));
+        }
+        finally
+        {
+            ctl.Dispose();
+        }
+
         Assert.False(bridge.SimulateIncomingChat("", "##NM env AAAA"));
     }
 
@@ -183,16 +191,17 @@ public sealed class ControlChatLogTests
         {
             bridge.SimulateIncomingChat("s", new string('x', 5000));
             bridge.SimulateIncomingChat("s", "two");
+            bridge.SimulateIncomingChat("s", new string('y', 4095) + "\U0001F600tail");
 
             JsonElement all = await GetChatAsync(http, "?after=-1");
             Assert.False(all.GetProperty("missed").GetBoolean());
             Assert.Equal(4096, Lines(all)[0].Text.Length);
-            Assert.Equal(2, Lines(all).Count);
+            Assert.Equal(3, Lines(all).Count);
+            Assert.Equal(new string('y', 4095), Lines(all)[2].Text);
 
             JsonElement huge = await GetChatAsync(http, "?after=9223372036854775807");
             Assert.False(huge.GetProperty("missed").GetBoolean());
-            Assert.Empty(Lines(huge));
-            Assert.Equal(2, huge.GetProperty("next").GetInt64());
+            Assert.Equal(3, Lines(huge).Count);
         });
     }
 
