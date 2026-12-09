@@ -707,7 +707,7 @@ public sealed class OverlayControlServer : IDisposable
         lock (_chatLog)
         {
             last = _chatSeq;
-            // A cursor beyond the newest line comes from an earlier client session: start again from the oldest line.
+            // A cursor beyond the newest line can only come from an earlier client session: start again from the oldest line.
             after = after < 0 || after > last ? 0 : after;
             missed = _chatLog.Count > 0 && after + 1 < _chatLog.Peek().Seq;
             foreach (ChatLogEntry e in _chatLog)
