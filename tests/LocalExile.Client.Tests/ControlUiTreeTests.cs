@@ -207,6 +207,47 @@ public sealed class ControlUiTreeTests
     private static WeakReference MountAndForget(ClientHostRuntime runtime) =>
         new(runtime.Ui.CreateWindowInto(runtime.Ui.CreateFrame(runtime.Ui.GetRootControl()!, "mod_host"), "Metadata/UI/Mods/Test/Labels.ui", null));
 
+    [Fact]
+    public void ClosedUnnamedWindowDoesNotPinItsHandlers()
+    {
+        // The list is strong, so Close must drop the entry at once; otherwise a mod's Closed handler (and its ALC) stays alive.
+        var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true };
+        using var runtime = new ClientHostRuntime(bridge);
+        runtime.Start();
+        _ = runtime.FileOverlayService.RegisterVirtualTextFile("Metadata/UI/Mods/Test/Labels.ui", """
+            begin Frame
+                id = "labels_root"
+                begin Label
+                    id = "status"
+                    text = "Ready"
+                end
+            end
+            """);
+        (WeakReference window, WeakReference sentinel) = MountSubscribeAndClose(runtime);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Assert.False(window.IsAlive, "closed window still alive");
+        Assert.False(sentinel.IsAlive, "Closed handler target still alive");
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static (WeakReference Window, WeakReference Sentinel) MountSubscribeAndClose(ClientHostRuntime runtime)
+    {
+        IUiWindow win = runtime.Ui.CreateWindowInto(runtime.Ui.CreateFrame(runtime.Ui.GetRootControl()!, "mod_host"), "Metadata/UI/Mods/Test/Labels.ui", null);
+        var sentinel = new ClosedSentinel();
+        win.Closed += sentinel.OnClosed;
+        win.Close();
+        return (new WeakReference(win), new WeakReference(sentinel));
+    }
+
+    private sealed class ClosedSentinel
+    {
+        public int Count { get; private set; }
+
+        public void OnClosed() => Count++;
+    }
+
     // Separate frame so a Debug build does not keep the returned list (and the window) alive in the test method.
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static int CountUnnamed(ClientHostRuntime runtime) => runtime.Ui.GetUnnamedEmbeddedRootWindows().Count;

@@ -2125,6 +2125,8 @@ public sealed class UiService : IUiService
             {
                 _windows.Remove(window.Id);
             }
+
+            _unnamedEmbeddedWindows.Remove(window);
         }
 
         WindowTreeInvalidated?.Invoke(window.Id);
