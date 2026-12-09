@@ -171,6 +171,8 @@ public sealed class ControlItemDetailsTests
     [InlineData("/item?inventory=abc&id=42", HttpStatusCode.BadRequest, "invalid_inventory_id")]
     [InlineData("/item?inventory=1", HttpStatusCode.BadRequest, "invalid_item_id")]
     [InlineData("/item?inventory=1&id=-3", HttpStatusCode.BadRequest, "invalid_item_id")]
+    [InlineData("/item?inventory=1&id=4294967296", HttpStatusCode.BadRequest, "invalid_item_id")]
+    [InlineData("/item?inventory=1&id=3000000000", HttpStatusCode.NotFound, "item_not_found")]
     [InlineData("/item?inventory=1&id=43", HttpStatusCode.NotFound, "item_not_found")]
     [InlineData("/item?inventory=2&id=42", HttpStatusCode.NotFound, "item_not_found")]
     [InlineData("/item?inventory=1&id=7", HttpStatusCode.NotFound, "item_not_found")]

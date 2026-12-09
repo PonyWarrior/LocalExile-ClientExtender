@@ -7,7 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
-- **ctl `GET /item?inventory=<id>&id=<itemId>`:** reads one item's details on the game thread (rarity, item level, quality, corrupted/mirrored/fractured flags, influences, sockets with link groups, and every mod with its id, affix name, prefix/suffix type and rolled values), so scripts can check an item without reading its tooltip from the screen. `400` for a missing or non-positive id, `404` `item_not_found` when the item is not in that inventory.
+- **ctl `GET /item?inventory=<id>&id=<itemId>`:** reads one item's details on the game thread (rarity, item level, quality, corrupted/mirrored/fractured flags, influences, sockets with link groups, and every mod with its id, affix name, prefix/suffix type and rolled values), so scripts can check an item without reading its tooltip from the screen (the item id comes from `IInventoryService.GetInventoryItems` or the server; no ctl route lists inventory items yet). `400` for a missing, non-numeric or zero id, `404` `item_not_found` when the item is not in that inventory.
 
 ## [1.6.11] - 2026-12-08
 

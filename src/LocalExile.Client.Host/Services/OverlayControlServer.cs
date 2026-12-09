@@ -399,26 +399,41 @@ public sealed class OverlayControlServer : IDisposable
 
     private async Task<(int, string, string)> HandleItemGetAsync(string query, CancellationToken ct)
     {
-        int inventoryId = ParseIntQuery(query, "inventory", 0);
-        if (inventoryId <= 0)
+        uint inventoryId = ParseUIntQuery(query, "inventory");
+        if (inventoryId == 0)
         {
             return (400, "Bad Request", """{"error":"invalid_inventory_id"}""");
         }
 
-        int itemId = ParseIntQuery(query, "id", 0);
-        if (itemId <= 0)
+        uint itemId = ParseUIntQuery(query, "id");
+        if (itemId == 0)
         {
             return (400, "Bad Request", """{"error":"invalid_item_id"}""");
         }
 
         ItemDetails? item = await OnGameThreadAsync(
-            () => _runtime.Inventory.GetItemDetails((uint)inventoryId, (uint)itemId), ct).ConfigureAwait(false);
+            () => _runtime.Inventory.GetItemDetails(inventoryId, itemId), ct).ConfigureAwait(false);
         if (item is null)
         {
             return (404, "Not Found", """{"error":"item_not_found"}""");
         }
 
         return (200, "OK", WriteJson(w => WriteItemDetails(w, item)));
+    }
+
+    // 0 when the value is missing, malformed or outside the uint range the SDK ids use.
+    private static uint ParseUIntQuery(string query, string key)
+    {
+        foreach (string part in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            int eq = part.IndexOf('=');
+            if (eq > 0 && string.Equals(part[..eq], key, StringComparison.OrdinalIgnoreCase))
+            {
+                return uint.TryParse(part[(eq + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out uint parsed) ? parsed : 0;
+            }
+        }
+
+        return 0;
     }
 
     private static void WriteItemDetails(Utf8JsonWriter w, ItemDetails item)
