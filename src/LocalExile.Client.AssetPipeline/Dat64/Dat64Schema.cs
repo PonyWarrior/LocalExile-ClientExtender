@@ -253,6 +253,7 @@ public sealed class Dat64SchemaRegistry
         "HarvestCraftOptions",
         "UniqueStashTypes",
         "DropEffects",
+        "PassiveSkills",
     };
 
     /// <summary>

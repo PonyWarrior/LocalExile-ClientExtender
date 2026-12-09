@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Phase 0 prototype for the Passive Graph API RFC: not a product, not part of NativeMods.slnx. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <AnalysisLevel>none</AnalysisLevel>
+    <!-- The .psg codec is LocalExile's (src/GameServer.Data/PassiveSkillGraph.cs); it is compiled from a LocalExile checkout, not copied. -->
+    <LocalExileRoot Condition="'$(LocalExileRoot)' == ''">..\..\..\LocalExile</LocalExileRoot>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(LocalExileRoot)\src\GameServer.Data\PassiveSkillGraph.cs" Link="PassiveSkillGraph.cs" />
+    <ProjectReference Include="..\..\src\LocalExile.Client.AssetPipeline\LocalExile.Client.AssetPipeline.csproj" />
+  </ItemGroup>
+  <Target Name="CheckLocalExileRoot" BeforeTargets="BeforeBuild">
+    <Error Condition="!Exists('$(LocalExileRoot)\src\GameServer.Data\PassiveSkillGraph.cs')" Text="Set LocalExileRoot to a LocalExile server checkout: dotnet build -p:LocalExileRoot=&lt;path&gt;" />
+  </Target>
+</Project>
