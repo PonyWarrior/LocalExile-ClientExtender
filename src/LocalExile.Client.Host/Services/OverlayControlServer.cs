@@ -321,6 +321,7 @@ public sealed class OverlayControlServer : IDisposable
                 "/panels" => (200, "OK", await OnGameThreadAsync(BuildPanelsJson, ct).ConfigureAwait(false)),
                 "/hover" => (200, "OK", await OnGameThreadAsync(BuildHoverJson, ct).ConfigureAwait(false)),
                 "/inventory" => await HandleInventoryGetAsync(query, ct).ConfigureAwait(false),
+                "/ui" => await HandleUiGetAsync(query, ct).ConfigureAwait(false),
                 "/tabs" => (200, "OK", BuildTabsJson()),
                 "/actions" => (200, "OK", BuildActionsJson()),
                 "/logs" => (200, "OK", BuildLogsJson(ParseIntQuery(query, "limit", 200))),
@@ -581,24 +582,7 @@ public sealed class OverlayControlServer : IDisposable
                 w.WriteNumber("y", rc.Y);
                 w.WriteNumber("width", rc.Width);
                 w.WriteNumber("height", rc.Height);
-                // Rect is in the 1600-high virtual UI space; scripts click in client pixels. An empty rect means it could not be read.
-                w.WritePropertyName("screen");
-                if (rc.Width > 0f && rc.Height > 0f
-                    && camera.TryVirtualUiToClientPixels(rc.X, rc.Y, out float sx, out float sy)
-                    && camera.TryVirtualUiToClientPixels(rc.X + rc.Width, rc.Y + rc.Height, out float ex, out float ey))
-                {
-                    w.WriteStartObject();
-                    w.WriteNumber("x", sx);
-                    w.WriteNumber("y", sy);
-                    w.WriteNumber("width", ex - sx);
-                    w.WriteNumber("height", ey - sy);
-                    w.WriteEndObject();
-                }
-                else
-                {
-                    w.WriteNullValue();
-                }
-
+                WriteScreenRect(w, rc, camera);
                 w.WriteEndObject();
             }
 
@@ -666,6 +650,127 @@ public sealed class OverlayControlServer : IDisposable
             w.WriteEndArray();
             w.WriteEndObject();
         }));
+    }
+
+    private Task<(int, string, string)> HandleUiGetAsync(string query, CancellationToken ct)
+    {
+        string? windowId = GetQueryString(query, "window");
+        if (windowId is null)
+        {
+            return OnGameThreadAsync(() =>
+            {
+                IUiWindow[] windows = [.. _runtime.Ui.OpenWindows.OrderBy(static x => x.Id, StringComparer.OrdinalIgnoreCase)];
+                return (200, "OK", WriteJson(w =>
+                {
+                    w.WriteStartObject();
+                    w.WriteNumber("count", windows.Length);
+                    w.WritePropertyName("windows");
+                    w.WriteStartArray();
+                    foreach (IUiWindow win in windows)
+                    {
+                        w.WriteStartObject();
+                        w.WriteString("id", win.Id);
+                        w.WriteString("sourcePath", win.SourcePath);
+                        w.WriteBoolean("open", win.IsOpen);
+                        w.WriteBoolean("visible", win.Visible);
+                        w.WriteEndObject();
+                    }
+
+                    w.WriteEndArray();
+                    w.WriteEndObject();
+                }));
+            }, ct);
+        }
+
+        if (windowId.Length == 0)
+        {
+            return Task.FromResult((400, "Bad Request", """{"error":"invalid_window"}"""));
+        }
+
+        return OnGameThreadAsync(() =>
+        {
+            IUiWindow? win = _runtime.Ui.GetWindow(windowId);
+            if (win is null)
+            {
+                return (404, "Not Found", """{"error":"window_not_found"}""");
+            }
+
+            CameraState camera = _runtime.Bridge.GetCameraState();
+            int budget = MaxUiTreeNodes;
+            return (200, "OK", WriteJson(w =>
+            {
+                w.WriteStartObject();
+                w.WriteString("window", win.Id);
+                w.WriteString("sourcePath", win.SourcePath);
+                w.WriteBoolean("open", win.IsOpen);
+                w.WritePropertyName("root");
+                WriteUiNode(w, win, camera, ref budget);
+                w.WriteBoolean("truncated", budget < 0);
+                w.WriteEndObject();
+            }));
+        }, ct);
+    }
+
+    // Each node reads native text/visibility/rect, so a runaway tree (e.g. thousands of list rows) is cut off.
+    private const int MaxUiTreeNodes = 5000;
+
+    private static void WriteUiNode(Utf8JsonWriter w, IUiControl c, CameraState camera, ref int budget)
+    {
+        budget--;
+        UiRect rc = c.Rect;
+        w.WriteStartObject();
+        w.WriteString("id", c.Id);
+        w.WriteString("type", c.ControlType);
+        w.WriteString("path", c.Path);
+        w.WriteString("text", c.Text);
+        w.WriteBoolean("visible", c.Visible);
+        w.WriteBoolean("enabled", c.IsEnabled);
+        if (c is ICheckBox box)
+        {
+            w.WriteBoolean("checked", box.IsChecked);
+        }
+
+        w.WriteNumber("x", rc.X);
+        w.WriteNumber("y", rc.Y);
+        w.WriteNumber("width", rc.Width);
+        w.WriteNumber("height", rc.Height);
+        WriteScreenRect(w, rc, camera);
+        w.WritePropertyName("children");
+        w.WriteStartArray();
+        foreach (IUiControl child in c.Children)
+        {
+            if (budget <= 0)
+            {
+                budget = -1;
+                break;
+            }
+
+            WriteUiNode(w, child, camera, ref budget);
+        }
+
+        w.WriteEndArray();
+        w.WriteEndObject();
+    }
+
+    // Rect is in the 1600-high virtual UI space; scripts click in client pixels. An empty rect means it could not be read.
+    private static void WriteScreenRect(Utf8JsonWriter w, UiRect rc, CameraState camera)
+    {
+        w.WritePropertyName("screen");
+        if (rc.Width > 0f && rc.Height > 0f
+            && camera.TryVirtualUiToClientPixels(rc.X, rc.Y, out float sx, out float sy)
+            && camera.TryVirtualUiToClientPixels(rc.X + rc.Width, rc.Y + rc.Height, out float ex, out float ey))
+        {
+            w.WriteStartObject();
+            w.WriteNumber("x", sx);
+            w.WriteNumber("y", sy);
+            w.WriteNumber("width", ex - sx);
+            w.WriteNumber("height", ey - sy);
+            w.WriteEndObject();
+        }
+        else
+        {
+            w.WriteNullValue();
+        }
     }
 
     private static void WriteItem(Utf8JsonWriter w, HoveredItemInfo item)
@@ -1102,6 +1207,22 @@ public sealed class OverlayControlServer : IDisposable
         }
 
         return defaultValue;
+    }
+
+    /// <summary>Returns the URL-decoded value of <paramref name="key"/>, or <c>null</c> when the key is absent.</summary>
+    private static string? GetQueryString(string query, string key)
+    {
+        foreach (string part in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            int eq = part.IndexOf('=');
+            string name = eq >= 0 ? part[..eq] : part;
+            if (string.Equals(name, key, StringComparison.OrdinalIgnoreCase))
+            {
+                return eq >= 0 ? Uri.UnescapeDataString(part[(eq + 1)..].Replace('+', ' ')) : string.Empty;
+            }
+        }
+
+        return null;
     }
 
     private static string WriteJson(Action<Utf8JsonWriter> write)

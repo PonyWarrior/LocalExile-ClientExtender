@@ -1,0 +1,306 @@
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Text.Json;
+using LocalExile.Client.Host;
+using LocalExile.Client.Host.Native;
+using LocalExile.Client.Host.Services;
+using LocalExile.Client.Sdk.Engine;
+using Xunit;
+
+namespace LocalExile.Client.Tests;
+
+public sealed class ControlUiTreeTests
+{
+    private static readonly string[] WindowOrder = ["alpha_win", "Zeta Win"];
+    private static readonly string[] ToolbarChildren = ["caption", "search_box", "clear"];
+
+    private const string PanelUi = """
+        begin Frame
+            id = "panel_root"
+            begin Frame
+                id = "toolbar"
+                begin Label
+                    id = "caption"
+                    text = "Search commands"
+                end
+                begin TextBox
+                    id = "search_box"
+                    text = ""
+                end
+                begin Button
+                    id = "clear"
+                    text = "Clear"
+                end
+            end
+            begin CheckBox
+                id = "favourites"
+                text = "Favourites only"
+            end
+            begin Label
+                id = "status"
+                text = "Ready"
+            end
+        end
+        """;
+
+    private static async Task WithServerAsync(Func<ClientHostRuntime, SimulatedNativeBridge, HttpClient, Task> body)
+    {
+        var bridge = new SimulatedNativeBridge();
+        string tmpDir = Path.Combine(Path.GetTempPath(), "lece-uitree-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            using var runtime = new ClientHostRuntime(bridge);
+            runtime.Start();
+            using var ctl = OverlayControlServer.Start(runtime, port: 0, explicitToken: new string('d', 40), tokenDirectory: tmpDir);
+            using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{ctl.Port}") };
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ctl.BearerToken);
+            using var pumpCts = new CancellationTokenSource();
+            Task pump = Task.Run(async () =>
+            {
+                while (!pumpCts.IsCancellationRequested)
+                {
+                    runtime.TickFrame();
+                    try { await Task.Delay(10, pumpCts.Token); } catch (OperationCanceledException) { break; }
+                }
+            });
+            try
+            {
+                await body(runtime, bridge, http);
+            }
+            finally
+            {
+                pumpCts.Cancel();
+                await pump;
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
+        }
+    }
+
+    private static async Task<(HttpStatusCode Status, JsonElement Json)> GetAsync(HttpClient http, string path)
+    {
+        using HttpResponseMessage resp = await http.GetAsync(path);
+        string body = await resp.Content.ReadAsStringAsync();
+        return (resp.StatusCode, JsonDocument.Parse(body).RootElement.Clone());
+    }
+
+    private static IUiWindow LoadPanel(ClientHostRuntime runtime, string? windowId = null)
+    {
+        _ = runtime.FileOverlayService.RegisterVirtualTextFile("Metadata/UI/Mods/Test/Panel.ui", PanelUi);
+        return runtime.Ui.Load("Metadata/UI/Mods/Test/Panel.ui", windowId);
+    }
+
+    private static JsonElement Child(JsonElement node, string id) =>
+        node.GetProperty("children").EnumerateArray().Single(c => c.GetProperty("id").GetString() == id);
+
+    [Fact]
+    public Task UiListsOpenWindowsSortedById() => WithServerAsync(async (runtime, sim, http) =>
+    {
+        (HttpStatusCode status, JsonElement json) = await GetAsync(http, "/ui");
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Equal(0, json.GetProperty("count").GetInt32());
+
+        IUiWindow zeta = LoadPanel(runtime, "Zeta Win");
+        IUiWindow alpha = LoadPanel(runtime, "alpha_win");
+        alpha.Visible = false;
+
+        (_, json) = await GetAsync(http, "/ui");
+        Assert.Equal(2, json.GetProperty("count").GetInt32());
+        string?[] ids = json.GetProperty("windows").EnumerateArray().Select(x => x.GetProperty("id").GetString()).ToArray();
+        Assert.Equal(WindowOrder, ids);
+        JsonElement first = json.GetProperty("windows")[0];
+        Assert.Equal("Metadata/UI/Mods/Test/Panel.ui", first.GetProperty("sourcePath").GetString());
+        Assert.True(first.GetProperty("open").GetBoolean());
+        Assert.False(first.GetProperty("visible").GetBoolean());
+        Assert.True(json.GetProperty("windows")[1].GetProperty("visible").GetBoolean());
+
+        zeta.Close();
+        (_, json) = await GetAsync(http, "/ui");
+        Assert.Equal(1, json.GetProperty("count").GetInt32());
+        Assert.Equal("alpha_win", json.GetProperty("windows")[0].GetProperty("id").GetString());
+    });
+
+    [Fact]
+    public Task UiTreeReportsTextStateAndLayoutLive() => WithServerAsync(async (runtime, sim, http) =>
+    {
+        IUiWindow win = LoadPanel(runtime, "atc_panel");
+        win.Find<ITextBox>("toolbar.search_box")!.Text = "portal";
+        win.Find<IButton>("toolbar.clear")!.IsEnabled = false;
+        win.Find<ICheckBox>("favourites")!.IsChecked = true;
+        win.Find("status")!.Visible = false;
+
+        (HttpStatusCode status, JsonElement json) = await GetAsync(http, "/ui?window=atc_panel");
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Equal("atc_panel", json.GetProperty("window").GetString());
+        Assert.Equal("Metadata/UI/Mods/Test/Panel.ui", json.GetProperty("sourcePath").GetString());
+        Assert.True(json.GetProperty("open").GetBoolean());
+        Assert.False(json.GetProperty("truncated").GetBoolean());
+
+        JsonElement root = json.GetProperty("root");
+        JsonElement toolbar = Child(root, "toolbar");
+        string?[] order = toolbar.GetProperty("children").EnumerateArray().Select(c => c.GetProperty("id").GetString()).ToArray();
+        Assert.Equal(ToolbarChildren, order);
+
+        JsonElement caption = Child(toolbar, "caption");
+        Assert.Equal("Label", caption.GetProperty("type").GetString());
+        Assert.Equal("toolbar.caption", caption.GetProperty("path").GetString());
+        Assert.Equal("Search commands", caption.GetProperty("text").GetString());
+        Assert.True(caption.GetProperty("visible").GetBoolean());
+        Assert.True(caption.GetProperty("enabled").GetBoolean());
+        Assert.False(caption.TryGetProperty("checked", out _)); // only check boxes carry it
+
+        JsonElement box = Child(toolbar, "search_box");
+        Assert.Equal("TextBox", box.GetProperty("type").GetString());
+        Assert.Equal("portal", box.GetProperty("text").GetString());
+
+        Assert.False(Child(toolbar, "clear").GetProperty("enabled").GetBoolean());
+        Assert.True(Child(root, "favourites").GetProperty("checked").GetBoolean());
+        Assert.False(Child(root, "status").GetProperty("visible").GetBoolean());
+
+        // A second read reflects changes made since (nothing is cached).
+        win.Find<ILabel>("status")!.Text = "3 matches";
+        win.Find<ICheckBox>("favourites")!.IsChecked = false;
+        (_, json) = await GetAsync(http, "/ui?window=atc_panel");
+        Assert.Equal("3 matches", Child(json.GetProperty("root"), "status").GetProperty("text").GetString());
+        Assert.False(Child(json.GetProperty("root"), "favourites").GetProperty("checked").GetBoolean());
+    });
+
+    [Fact]
+    public Task UiTreeGivesUiAndClientPixelRects() => WithServerAsync(async (runtime, bridge, http) =>
+    {
+        IUiWindow win = LoadPanel(runtime, "rects");
+        IUiControl caption = win.Find("toolbar.caption")!;
+        caption.SetPosition(1600f, 800f);
+        caption.SetSize(80f, 160f);
+
+        (_, JsonElement json) = await GetAsync(http, "/ui?window=rects");
+        JsonElement node = Child(Child(json.GetProperty("root"), "toolbar"), "caption");
+        Assert.Equal(1600f, node.GetProperty("x").GetSingle());
+        Assert.Equal(800f, node.GetProperty("y").GetSingle());
+        Assert.Equal(80f, node.GetProperty("width").GetSingle());
+        Assert.Equal(160f, node.GetProperty("height").GetSingle());
+        Assert.Equal(JsonValueKind.Null, node.GetProperty("screen").ValueKind); // no camera yet
+
+        bridge.SimulatedCameraState = CameraState.Invalid with { ViewportWidth = 1600f, ViewportHeight = 900f };
+        (_, json) = await GetAsync(http, "/ui?window=rects");
+        JsonElement screen = Child(Child(json.GetProperty("root"), "toolbar"), "caption").GetProperty("screen");
+        Assert.Equal(900f, screen.GetProperty("x").GetSingle());
+        Assert.Equal(450f, screen.GetProperty("y").GetSingle());
+        Assert.Equal(45f, screen.GetProperty("width").GetSingle());
+        Assert.Equal(90f, screen.GetProperty("height").GetSingle());
+        Assert.Equal(JsonValueKind.Null, Child(json.GetProperty("root"), "status").GetProperty("screen").ValueKind); // empty rect
+    });
+
+    [Fact]
+    public Task UiWindowIdIsUrlDecoded() => WithServerAsync(async (runtime, sim, http) =>
+    {
+        LoadPanel(runtime, "Zeta Win");
+        (HttpStatusCode status, JsonElement json) = await GetAsync(http, "/ui?window=Zeta%20Win");
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Equal("Zeta Win", json.GetProperty("window").GetString());
+        (status, _) = await GetAsync(http, "/ui?window=zeta+win"); // ids are case-insensitive, like IUiService.GetWindow
+        Assert.Equal(HttpStatusCode.OK, status);
+    });
+
+    [Theory]
+    [InlineData("/ui?window=", HttpStatusCode.BadRequest, "invalid_window")]
+    [InlineData("/ui?window", HttpStatusCode.BadRequest, "invalid_window")]
+    [InlineData("/ui?window=nope", HttpStatusCode.NotFound, "window_not_found")]
+    public Task UiRejectsBadOrUnknownWindows(string path, HttpStatusCode want, string error) => WithServerAsync(async (runtime, sim, http) =>
+    {
+        LoadPanel(runtime, "atc_panel");
+        (HttpStatusCode status, JsonElement json) = await GetAsync(http, path);
+        Assert.Equal(want, status);
+        Assert.Equal(error, json.GetProperty("error").GetString());
+    });
+
+    [Fact]
+    public Task UiTreeIsCutOffAtTheNodeLimit() => WithServerAsync(async (runtime, sim, http) =>
+    {
+        await runtime.Scheduler.RunOnGameThreadAsync(() =>
+        {
+            IUiWindow win = LoadPanel(runtime, "big");
+            IUiControl list = win.Find("toolbar")!;
+            for (int i = 0; i < 5100; i++)
+            {
+                runtime.Ui.CreateLabel(list, "row " + i);
+            }
+
+            return 0;
+        }, CancellationToken.None);
+
+        (HttpStatusCode status, JsonElement json) = await GetAsync(http, "/ui?window=big");
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.True(json.GetProperty("truncated").GetBoolean());
+        Assert.Equal(5000, Count(json.GetProperty("root")));
+
+        static int Count(JsonElement n) => 1 + n.GetProperty("children").EnumerateArray().Sum(Count);
+    });
+
+    [Fact]
+    public Task UiTreeAtExactlyTheLimitIsNotTruncated() => WithServerAsync(async (runtime, sim, http) =>
+    {
+        await runtime.Scheduler.RunOnGameThreadAsync(() =>
+        {
+            IUiWindow win = LoadPanel(runtime, "full");
+            IUiControl list = win.Find("toolbar")!;
+            for (int i = 0; i < 5000 - 7; i++) // the panel has 7 controls
+            {
+                runtime.Ui.CreateLabel(list, "row " + i);
+            }
+
+            return 0;
+        }, CancellationToken.None);
+
+        (_, JsonElement json) = await GetAsync(http, "/ui?window=full");
+        Assert.False(json.GetProperty("truncated").GetBoolean());
+    });
+
+    [Fact]
+    public async Task UiReadsOnTheGameThread()
+    {
+        // No frame pump: the route cannot answer until the next frame.
+        var bridge = new SimulatedNativeBridge();
+        string tmpDir = Path.Combine(Path.GetTempPath(), "lece-uitree-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            using var runtime = new ClientHostRuntime(bridge);
+            runtime.Start();
+            LoadPanel(runtime, "gt");
+            using var ctl = OverlayControlServer.Start(runtime, port: 0, explicitToken: new string('d', 40), tokenDirectory: tmpDir);
+            using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{ctl.Port}") };
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ctl.BearerToken);
+
+            foreach (string path in new[] { "/ui", "/ui?window=gt" })
+            {
+                Task<(HttpStatusCode Status, JsonElement Json)> request = GetAsync(http, path);
+                Assert.NotSame(request, await Task.WhenAny(request, Task.Delay(300)));
+                for (int i = 0; i < 200 && !request.IsCompleted; i++)
+                {
+                    runtime.TickFrame();
+                    await Task.Delay(10);
+                }
+
+                Assert.True(request.IsCompleted);
+                Assert.Equal(HttpStatusCode.OK, (await request).Status);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public Task UiNeedsTheToken() => WithServerAsync(async (_, _, http) =>
+    {
+        http.DefaultRequestHeaders.Authorization = null;
+        using HttpResponseMessage resp = await http.GetAsync("/ui");
+        Assert.Equal(HttpStatusCode.Unauthorized, resp.StatusCode);
+    });
+}
