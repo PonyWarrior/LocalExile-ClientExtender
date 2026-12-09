@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using LocalExile.Client.Sdk;
 using LocalExile.Client.Sdk.Engine;
+using LocalExile.Client.Sdk.Protocol;
 using Microsoft.Win32.SafeHandles;
 
 namespace LocalExile.Client.Host.Services;
@@ -24,6 +25,7 @@ public sealed class OverlayControlServer : IDisposable
     private const int MaxConcurrentConnections = 8;
     private const int IoTimeoutMs = 5000;
     private const int MinExplicitTokenLength = 32;
+    private const int ChatLogCapacity = 500;
 
     private readonly ClientHostRuntime _runtime;
     private readonly Action<string, string, string> _log;
@@ -34,6 +36,9 @@ public sealed class OverlayControlServer : IDisposable
     private readonly byte[] _tokenUtf8;
     private readonly string? _tokenFilePath;
     private readonly string? _screenshotDir;
+    private readonly IDisposable _chatSubscription;
+    private readonly Queue<ChatLogEntry> _chatLog = new();
+    private long _chatSeq;
     private int _activeWorkers;
     private int _disposed;
 
@@ -99,6 +104,7 @@ public sealed class OverlayControlServer : IDisposable
             }
         }
 
+        _chatSubscription = _runtime.Bridge.RegisterChatInterceptor(OnIncomingChat);
         _runtime.Overlay.SetControlPort(Port);
         _log("INFO", "ctl", $"Opt-in loopback control plane listening on http://127.0.0.1:{Port}/ (tokenFile='{_tokenFilePath ?? "<memory>"}').");
         _acceptTask = Task.Run(AcceptLoopAsync);
@@ -322,6 +328,7 @@ public sealed class OverlayControlServer : IDisposable
                 "/tabs" => (200, "OK", BuildTabsJson()),
                 "/actions" => (200, "OK", BuildActionsJson()),
                 "/logs" => (200, "OK", BuildLogsJson(ParseIntQuery(query, "limit", 200))),
+            "/chat" => (200, "OK", BuildChatJson(ParseLongQuery(query, "after", 0), ParseIntQuery(query, "limit", 100))),
                 "/results" => await InvokeDelegatedAsync("results", null, ct).ConfigureAwait(false),
                 "/packets" => await InvokeDelegatedAsync("packets", null, ct).ConfigureAwait(false),
                 "/drift" => await InvokeDelegatedAsync("drift", null, ct).ConfigureAwait(false),
@@ -646,6 +653,89 @@ public sealed class OverlayControlServer : IDisposable
             w.WriteEndObject();
         });
     }
+
+    // Game thread. Records the chat lines the player sees; never hides one. Returning true for ##NM lines keeps the
+    // shim's default (it hides them when no handler is registered), so being registered does not reveal them.
+    private bool OnIncomingChat(string sender, string text)
+    {
+        if (text.StartsWith(MessageCodec.ServerChatPrefix, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        lock (_chatLog)
+        {
+            _chatLog.Enqueue(new ChatLogEntry(++_chatSeq, sender, text));
+            if (_chatLog.Count > ChatLogCapacity)
+            {
+                _chatLog.Dequeue();
+            }
+        }
+
+        return false;
+    }
+
+    private string BuildChatJson(long after, int limit)
+    {
+        limit = Math.Clamp(limit, 1, ChatLogCapacity);
+        List<ChatLogEntry> lines = new(Math.Min(limit, ChatLogCapacity));
+        long last;
+        bool missed;
+        lock (_chatLog)
+        {
+            last = _chatSeq;
+            missed = _chatLog.Count > 0 && after + 1 < _chatLog.Peek().Seq;
+            foreach (ChatLogEntry e in _chatLog)
+            {
+                if (e.Seq > after)
+                {
+                    lines.Add(e);
+                    if (lines.Count == limit)
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+
+        return WriteJson(w =>
+        {
+            w.WriteStartObject();
+            w.WriteNumber("next", lines.Count > 0 ? lines[^1].Seq : Math.Clamp(after, 0, last));
+            w.WriteNumber("last", last);
+            w.WriteBoolean("missed", missed);
+            w.WritePropertyName("lines");
+            w.WriteStartArray();
+            foreach (ChatLogEntry e in lines)
+            {
+                w.WriteStartObject();
+                w.WriteNumber("seq", e.Seq);
+                w.WriteString("sender", e.Sender);
+                w.WriteString("text", e.Text);
+                w.WriteEndObject();
+            }
+
+            w.WriteEndArray();
+            w.WriteEndObject();
+        });
+    }
+
+    private static long ParseLongQuery(string query, string key, long defaultValue)
+    {
+        foreach (string part in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            int eq = part.IndexOf('=');
+            if (eq > 0 && string.Equals(part[..eq], key, StringComparison.OrdinalIgnoreCase) &&
+                long.TryParse(part[(eq + 1)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsed))
+            {
+                return parsed;
+            }
+        }
+
+        return defaultValue;
+    }
+
+    private sealed record ChatLogEntry(long Seq, string Sender, string Text);
 
     private async Task<(int, string, string)> HandleOverlayPostAsync(string body, CancellationToken ct)
     {
@@ -1260,6 +1350,7 @@ public sealed class OverlayControlServer : IDisposable
         }
 
         _runtime.Overlay.SetControlPort(0);
+        try { _chatSubscription.Dispose(); } catch { }
         _cts.Cancel();
         try { _listener.Stop(); } catch { }
         try { _acceptTask.Wait(TimeSpan.FromMilliseconds(500)); } catch { }
