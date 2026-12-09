@@ -180,6 +180,38 @@ public sealed class ControlUiTreeTests
     });
 
     [Fact]
+    public void UnnamedWindowNothingElseHoldsStaysListed()
+    {
+        // A mounted panel of plain labels has no subscriptions and wrappers are not cached: only the tracked list roots it.
+        var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true };
+        using var runtime = new ClientHostRuntime(bridge);
+        runtime.Start();
+        _ = runtime.FileOverlayService.RegisterVirtualTextFile("Metadata/UI/Mods/Test/Labels.ui", """
+            begin Frame
+                id = "labels_root"
+                begin Label
+                    id = "status"
+                    text = "Ready"
+                end
+            end
+            """);
+        WeakReference window = MountAndForget(runtime);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Assert.True(window.IsAlive);
+        Assert.Equal(1, CountUnnamed(runtime));
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static WeakReference MountAndForget(ClientHostRuntime runtime) =>
+        new(runtime.Ui.CreateWindowInto(runtime.Ui.CreateFrame(runtime.Ui.GetRootControl()!, "mod_host"), "Metadata/UI/Mods/Test/Labels.ui", null));
+
+    // Separate frame so a Debug build does not keep the returned list (and the window) alive in the test method.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static int CountUnnamed(ClientHostRuntime runtime) => runtime.Ui.GetUnnamedEmbeddedRootWindows().Count;
+
+    [Fact]
     public Task UiTreeReportsTextStateAndLayoutLive() => WithServerAsync(async (runtime, sim, http) =>
     {
         IUiWindow win = LoadPanel(runtime, "atc_panel");
