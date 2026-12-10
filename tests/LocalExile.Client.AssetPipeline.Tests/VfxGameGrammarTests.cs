@@ -106,12 +106,79 @@ public sealed class VfxGameGrammarTests
     }
 
     [Fact]
-    public void PetWithAnUnknownEmitterTypeWarns()
+    public void PetWithAnUnknownEmitterTypeIsAnError()
     {
-        VfxValidationResult r = VfxAssetParser.ValidatePet(Utf16("1\r\n{\r\n\tBlobEmitter\r\n\t\"a/b.mat\"\r\n}\r\n"));
+        VfxValidationResult r = VfxAssetParser.ValidatePet(Utf16("1\r\n{\r\n\tPointEmiter\r\n\t\"a/b.mat\"\r\n}\r\n"));
 
-        Assert.True(r.IsValid);
-        Assert.Contains("'BlobEmitter' is not one the game's own .pet files use", Assert.Single(r.Warnings));
+        Assert.False(r.IsValid);
+        Assert.Contains("'PointEmiter' is not one the game's own .pet files use", Assert.Single(r.Errors));
+    }
+
+    [Theory]
+    [InlineData("1\r\n" + GpuJson + "\n" + Emitter)]
+    [InlineData("2\r\n" + Emitter + GpuJson + "\n" + Emitter)]
+    public void PetEmitterAfterTheJsonBlockIsAnError(string text)
+    {
+        VfxValidationResult r = VfxAssetParser.ValidatePet(Utf16(text));
+
+        Assert.False(r.IsValid);
+        Assert.Contains("follows the JSON block", Assert.Single(r.Errors));
+    }
+
+    [Theory]
+    [InlineData("version 1\r\n1\r\n" + Emitter)]
+    [InlineData("version 6\r\n1\r\n" + Emitter)]
+    public void PetVersionTheGameDoesNotUseWarns(string text)
+    {
+        VfxValidationResult r = VfxAssetParser.ValidatePet(Utf16(text));
+
+        Assert.True(r.IsValid, string.Join(" | ", r.Errors));
+        Assert.Contains("(2 to 5)", Assert.Single(r.Warnings));
+    }
+
+    [Fact]
+    public void PetInBareLfWithCommentsANestedBlockAndBracesInJsonStringsRoundTrips()
+    {
+        const string json = "{\n  \"gpu_emitters\": [ { \"name\": \"x}\\\"y\" } ]\n}";
+        string text = "// header comment\nversion 3\n1\n// before the block\n{\n\tPointEmitter\n\t\"a/b.mat\"\n\t{\n\tcurve 1\n\t}\n}\n" + json + "\n";
+
+        PetDocument doc = VfxAssetParser.ParsePet(Utf16(text));
+        PetDocument again = VfxAssetParser.ParsePet(VfxAssetParser.WritePet(doc));
+
+        Assert.True(VfxAssetParser.ValidatePet(Utf16(text)).IsValid);
+        Assert.Equal("a/b.mat", Assert.Single(doc.Emitters).MaterialPath);
+        Assert.Equal(json, doc.GpuJson);
+        Assert.Equal(json, again.GpuJson);
+        Assert.Equal(doc.Emitters[0].Properties, again.Emitters[0].Properties);
+    }
+
+    [Fact]
+    public void PetWriterPutsASingleLineGpuJsonInTheShapeItReads()
+    {
+        PetDocument doc = new(0, []) { GpuJson = "{\"gpu_emitters\": []}" };
+
+        byte[] bytes = VfxAssetParser.WritePet(doc);
+        PetDocument again = VfxAssetParser.ParsePet(bytes);
+
+        Assert.True(VfxAssetParser.ValidatePet(bytes).IsValid);
+        Assert.Contains("gpu_emitters", again.GpuJson);
+        Assert.Throws<ArgumentException>(() => VfxAssetParser.WritePet(doc with { GpuJson = "hello" }));
+        Assert.Throws<ArgumentException>(() => VfxAssetParser.WritePet(doc with { GpuJson = "[1]" }));
+        Assert.Throws<ArgumentException>(() => VfxAssetParser.WritePet(doc with { GpuJson = "{}" }));
+    }
+
+    [Theory]
+    [InlineData("", "a/b.mat", "k")]
+    [InlineData("Point Emitter", "a/b.mat", "k")]
+    [InlineData("PointEmitter", "a/\"b.mat", "k")]
+    [InlineData("PointEmitter", "a/b\n.mat", "k")]
+    [InlineData("PointEmitter", "a/b.mat", "two words")]
+    [InlineData("PointEmitter", "a/b.mat", "a=b")]
+    public void PetWriterRejectsFieldsThatWouldBreakTheFile(string type, string material, string key)
+    {
+        var doc = new PetDocument(3, [new PetEmitterBlock(type, material, [new(key, "1")])]);
+
+        Assert.Throws<ArgumentException>(() => VfxAssetParser.WritePet(doc));
     }
 
     [Fact]
@@ -136,9 +203,42 @@ public sealed class VfxGameGrammarTests
 
         Assert.True(r.IsValid, string.Join(" | ", r.Errors));
         Assert.Single(doc.Trails);
-        Assert.NotNull(doc.GpuJson);
+        Assert.Equal(GpuJson, doc.GpuJson);
+        Assert.Equal(3, again.Version);
         Assert.Equal("a/t.mat", Assert.Single(again.Trails).MaterialPath);
-        Assert.NotNull(again.GpuJson);
+        Assert.Equal(GpuJson, again.GpuJson);
+    }
+
+    [Fact]
+    public void TrlWithoutAVersionLineKeepsNoneWhenRewritten()
+    {
+        TrlDocument doc = VfxAssetParser.ParseTrl(Utf16("1\r\n{\r\n\tmaterial \"a/t.mat\"\r\n}\r\n"));
+
+        string text = Encoding.Unicode.GetString(VfxAssetParser.WriteTrl(doc)[2..]);
+
+        Assert.Equal(0, doc.Version);
+        Assert.StartsWith("1\r\n{\r\n", text);
+    }
+
+    [Theory]
+    [InlineData("version 2\r\n{\r\n\tmaterial \"a/t.mat\"\r\n}\r\n", "trail count line")]
+    [InlineData("{\r\n\tmaterial \"a/t.mat\"\r\n}\r\n", "trail count line")]
+    [InlineData("2\r\n{\r\n\tmaterial \"a/t.mat\"\r\n}\r\n", "does not match")]
+    [InlineData("1\r\n" + GpuJson + "\n{\r\n\tmaterial \"a/t.mat\"\r\n}\r\n", "follows the JSON block")]
+    public void TrlWithAMissingOrWrongCountOrABlockAfterTheJsonIsAnError(string text, string message)
+    {
+        VfxValidationResult r = VfxAssetParser.ValidateTrl(Utf16(text));
+
+        Assert.False(r.IsValid);
+        Assert.Contains(message, Assert.Single(r.Errors));
+    }
+
+    [Fact]
+    public void TrlWriterRejectsAQuoteInTheMaterial()
+    {
+        var doc = new TrlDocument(2, [new TrlTrailBlock("a/\"t.mat", [])]);
+
+        Assert.Throws<ArgumentException>(() => VfxAssetParser.WriteTrl(doc));
     }
 
     [Fact]
@@ -196,6 +296,14 @@ public sealed class VfxGameGrammarTests
     }
 
     [Fact]
+    public void EpkBlockWithoutRenderPassesNamesTheProblem()
+    {
+        VfxValidationResult r = VfxAssetParser.ValidateEpk(Utf16("{\n}\n"));
+
+        Assert.Contains("opens a block that follows no RenderPasses line", Assert.Single(r.Errors));
+    }
+
+    [Fact]
     public void EpkRenderPassesLineMustBeFollowedByJson()
     {
         VfxValidationResult r = VfxAssetParser.ValidateEpk(Utf16("RenderPasses\r\nAttachedObject \"<root>\" \"a/b.ao\"\r\n"));
@@ -203,15 +311,50 @@ public sealed class VfxGameGrammarTests
         Assert.Contains("RenderPasses must be followed by a JSON object", Assert.Single(r.Errors));
     }
 
-    [Fact]
-    public void EpkWarnsOnAnUnknownStatementAndOnAnEmptyFile()
+    [Theory]
+    [InlineData("SpawnDragon \"a/b.ao\"\r\n", "'SpawnDragon', which is not a statement")]
+    [InlineData("hello world\r\n", "'hello', which is not a statement")]
+    [InlineData("AttachedObject \"<root>\" \"a/b.ao\r\n", "unclosed quote")]
+    [InlineData("RenderPasses\r\n{\n \"passes\": [ { \"type\": 3 } ]\n}\n", "'type' must be a string")]
+    [InlineData("RenderPasses\r\n{\n \"passes\": [],\n \"extra\": 1\n}\n", "Unsupported .epk RenderPasses member 'extra'")]
+    public void EpkWithAnUnknownStatementOrBadFieldIsAnError(string text, string message)
     {
-        VfxValidationResult unknown = VfxAssetParser.ValidateEpk(Utf16("SpawnDragon \"a/b.ao\"\r\n"));
-        VfxValidationResult empty = VfxAssetParser.ValidateEpk(Utf16("\r\n"));
+        VfxValidationResult r = VfxAssetParser.ValidateEpk(Utf16(text));
 
-        Assert.True(unknown.IsValid);
-        Assert.Contains("'SpawnDragon' is not one the game's own .epk files use", Assert.Single(unknown.Warnings));
+        Assert.False(r.IsValid);
+        Assert.Contains(message, Assert.Single(r.Errors));
+    }
+
+    [Fact]
+    public void EpkWithOnlyABomWarnsAndIsWrittenBackEmpty()
+    {
+        VfxValidationResult empty = VfxAssetParser.ValidateEpk(Utf16("\r\n"));
+        byte[] written = VfxAssetParser.WriteEpk(VfxAssetParser.ParseEpk(Utf16("\r\n")));
+
         Assert.True(empty.IsValid);
         Assert.Contains("shows nothing", Assert.Single(empty.Warnings));
+        Assert.Equal(new byte[] { 0xFF, 0xFE }, written);
+    }
+
+    [Fact]
+    public void EpkWithEmptyPassesAndStatementsKeepsTheRenderPassesBlock()
+    {
+        byte[] bytes = Utf16("RenderPasses\r\n{\n  \"passes\": []\n}\nAttachedObject \"<root>\" \"a/b.ao\"\r\n");
+
+        string text = Encoding.Unicode.GetString(VfxAssetParser.WriteEpk(VfxAssetParser.ParseEpk(bytes))[2..]);
+
+        Assert.StartsWith("RenderPasses\r\n{", text);
+        Assert.EndsWith("AttachedObject \"<root>\" \"a/b.ao\"\r\n", text);
+    }
+
+    [Theory]
+    [InlineData("SpawnDragon", "\"a/b.ao\"")]
+    [InlineData("AttachedObject", "\"<root>\"\r\n\"a/b.ao\"")]
+    [InlineData("AttachedObject", "\"<root>\" \"a/b.ao")]
+    public void EpkWriterRejectsStatementsThatWouldBreakTheFile(string keyword, string arguments)
+    {
+        var doc = new EpkDocument(string.Empty, []) { Statements = [new EpkStatement(keyword, arguments)] };
+
+        Assert.Throws<ArgumentException>(() => VfxAssetParser.WriteEpk(doc));
     }
 }

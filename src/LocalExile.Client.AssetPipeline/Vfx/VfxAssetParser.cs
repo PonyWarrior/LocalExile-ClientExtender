@@ -12,8 +12,12 @@ public sealed record VfxValidationResult(
     string Format,
     IReadOnlyList<string> Errors,
     IReadOnlyList<string> Warnings,
-    IReadOnlyList<string> ReferencedMaterials,
-    IReadOnlyList<string>? ReferencedFiles = null);
+    IReadOnlyList<string> ReferencedMaterials)
+{
+    /// <summary>Quoted file paths referenced by <c>.epk</c> statements (<c>.ao</c>, <c>.pet</c>, <c>.trl</c>, ...);
+    /// empty for <c>.pet</c> and <c>.trl</c>.</summary>
+    public IReadOnlyList<string> ReferencedFiles { get; init; } = [];
+}
 
 /// <summary>
 /// Represents one emitter block inside a Path of Exile 3.29 <c>.pet</c> particle system file.
@@ -26,12 +30,16 @@ public sealed record PetEmitterBlock(
 /// <summary>
 /// Represents a parsed Path of Exile 3.29 <c>.pet</c> particle system definition: an optional <c>version N</c> line
 /// (<see cref="Version"/>, 0 when the file has none), the emitter count line, the emitter blocks, and an optional
-/// trailing JSON block (<c>{"gpu_emitters": [...]}</c>) kept verbatim in <see cref="GpuJson"/>.
+/// trailing JSON block (<c>{"gpu_emitters": [...]}</c>) kept in <see cref="GpuJson"/>.
 /// </summary>
 public sealed record PetDocument(
     int Version,
-    IReadOnlyList<PetEmitterBlock> Emitters,
-    string? GpuJson = null);
+    IReadOnlyList<PetEmitterBlock> Emitters)
+{
+    /// <summary>The trailing JSON object (<c>{"gpu_emitters": [...]}</c>), or <see langword="null"/> when the file has
+    /// none. The writer checks that it is a JSON object with at least one member.</summary>
+    public string? GpuJson { get; init; }
+}
 
 /// <summary>
 /// Represents a single render pass inside a Path of Exile 3.29 <c>.epk</c> effect pack JSON payload.
@@ -45,7 +53,8 @@ public sealed record EpkRenderPass(
 /// <summary>
 /// Represents one statement line of a Path of Exile 3.29 <c>.epk</c> effect pack, such as
 /// <c>AttachedObject "&lt;root&gt;" "Metadata/.../x.ao"</c> or <c>ParticleEffect "grp_*" "Metadata/.../x.pet"</c>.
-/// <see cref="Arguments"/> is the rest of the line as written (quotes kept).
+/// <see cref="Arguments"/> is the rest of the line as written (quotes kept). A statement continued on following lines
+/// (lines that start with a quote) is read as one statement and written back on one line.
 /// </summary>
 public sealed record EpkStatement(
     string Keyword,
@@ -57,8 +66,12 @@ public sealed record EpkStatement(
 /// </summary>
 public sealed record EpkDocument(
     string HeaderKeyword,
-    IReadOnlyList<EpkRenderPass> Passes,
-    IReadOnlyList<EpkStatement>? Statements = null);
+    IReadOnlyList<EpkRenderPass> Passes)
+{
+    /// <summary>The statement lines, in file order. <see cref="HeaderKeyword"/> is <c>RenderPasses</c> when the file has
+    /// a render pass block and empty otherwise.</summary>
+    public IReadOnlyList<EpkStatement> Statements { get; init; } = [];
+}
 
 /// <summary>
 /// Represents one trail block inside a Path of Exile 3.29 <c>.trl</c> ribbon/trail definition.
@@ -68,13 +81,17 @@ public sealed record TrlTrailBlock(
     IReadOnlyList<KeyValuePair<string, string>> Properties);
 
 /// <summary>
-/// Represents a parsed Path of Exile 3.29 <c>.trl</c> trail effect definition, with the optional trailing JSON block
-/// (<c>{"gpu_emitters": [...]}</c>) kept verbatim in <see cref="GpuJson"/>.
+/// Represents a parsed Path of Exile 3.29 <c>.trl</c> trail effect definition: the trail count line, an optional
+/// <c>version N</c> line (<see cref="Version"/>, 0 when the file has none), the trail blocks, and an optional trailing
+/// JSON block (<c>{"gpu_emitters": [...]}</c>) kept in <see cref="GpuJson"/>.
 /// </summary>
 public sealed record TrlDocument(
     int Version,
-    IReadOnlyList<TrlTrailBlock> Trails,
-    string? GpuJson = null);
+    IReadOnlyList<TrlTrailBlock> Trails)
+{
+    /// <summary>The trailing JSON object, or <see langword="null"/> when the file has none.</summary>
+    public string? GpuJson { get; init; }
+}
 
 /// <summary>
 /// Pure-C# parser, validator, and UTF-16LE BOM+CRLF writer for Path of Exile 3.29.3d VFX assets:
@@ -164,13 +181,13 @@ public static class VfxAssetParser
                 throw new InvalidDataException($"Expected '{{' to start .pet emitter block at line {idx + 1}, found '{lines[idx].Trim()}'.");
             }
 
+            if (gpuJson is not null)
+            {
+                throw new InvalidDataException($"Block at line {idx + 1} follows the JSON block; the JSON block must come last in a .pet document.");
+            }
+
             if (IsJsonBlock(lines, idx))
             {
-                if (gpuJson is not null)
-                {
-                    throw new InvalidDataException($"Second JSON block at line {idx + 1} in .pet document.");
-                }
-
                 (gpuJson, idx) = ExtractJsonBlock(lines, idx, ".pet");
                 continue;
             }
@@ -216,10 +233,11 @@ public static class VfxAssetParser
                 "the client stalls for minutes loading such a file.");
         }
 
-        return new PetDocument(version, emitters, gpuJson);
+        return new PetDocument(version, emitters) { GpuJson = gpuJson };
     }
 
-    /// <summary>Validates raw <c>.pet</c> bytes (UTF-16LE BOM+CRLF, version, balanced blocks, emitters, material paths).</summary>
+    /// <summary>Validates raw <c>.pet</c> bytes (UTF-16LE BOM, version line, emitter count, blocks, emitter types,
+    /// material paths).</summary>
     public static VfxValidationResult ValidatePet(ReadOnlySpan<byte> bytes, bool requireStrictEncoding = true)
     {
         var errors = new List<string>();
@@ -232,6 +250,11 @@ public static class VfxAssetParser
         try
         {
             PetDocument doc = ParsePetText(text);
+            if (doc.Version != 0 && doc.Version is < 2 or > 5)
+            {
+                warnings.Add($".pet 'version {doc.Version}' is not one the game's own .pet files use (2 to 5).");
+            }
+
             if (doc.Emitters.Count == 0 && doc.GpuJson is null)
             {
                 warnings.Add(".pet file contains no emitter blocks (it draws nothing).");
@@ -246,7 +269,8 @@ public static class VfxAssetParser
                 }
                 else if (!KnownEmitterTypes.Contains(e.EmitterType))
                 {
-                    warnings.Add($".pet emitter[{i}] type '{e.EmitterType}' is not one the game's own .pet files use.");
+                    errors.Add($".pet emitter[{i}] type '{e.EmitterType}' is not one the game's own .pet files use " +
+                               "(the client fails with 'Emitter type incorrect' and stalls).");
                 }
 
                 if (string.IsNullOrWhiteSpace(e.MaterialPath))
@@ -289,12 +313,11 @@ public static class VfxAssetParser
         sb.Append(doc.Emitters.Count.ToString(CultureInfo.InvariantCulture)).Append("\r\n");
         foreach (PetEmitterBlock emitter in doc.Emitters)
         {
+            RequireToken(emitter.EmitterType, "PetEmitterBlock.EmitterType");
+            RequireNoQuoteOrNewline(emitter.MaterialPath, "PetEmitterBlock.MaterialPath");
+            RequireProperties(emitter.Properties, "PetEmitterBlock.Properties");
             sb.Append("{\r\n");
-            if (!string.IsNullOrWhiteSpace(emitter.EmitterType))
-            {
-                sb.Append('\t').Append(emitter.EmitterType).Append("\r\n");
-            }
-
+            sb.Append('\t').Append(emitter.EmitterType).Append("\r\n");
             if (!string.IsNullOrWhiteSpace(emitter.MaterialPath))
             {
                 sb.Append("\t\"").Append(emitter.MaterialPath).Append("\"\r\n");
@@ -350,6 +373,11 @@ public static class VfxAssetParser
         while (idx < lines.Length)
         {
             string line = lines[idx].Trim();
+            if (line.Count(c => c == '"') % 2 != 0)
+            {
+                throw new InvalidDataException($"Line {idx + 1} of the .epk document has an unclosed quote.");
+            }
+
             if (line.StartsWith('"'))
             {
                 if (statements.Count == 0)
@@ -369,6 +397,12 @@ public static class VfxAssetParser
             if (keyword == "{")
             {
                 throw new InvalidDataException($"Line {idx + 1} of the .epk document opens a block that follows no RenderPasses line.");
+            }
+
+            if (keyword != "RenderPasses" && !KnownEpkKeywords.Contains(keyword))
+            {
+                throw new InvalidDataException(
+                    $"Line {idx + 1} of the .epk document starts with '{keyword}', which is not a statement the game's own .epk files use.");
             }
 
             if (keyword != "RenderPasses")
@@ -395,7 +429,7 @@ public static class VfxAssetParser
             idx = SkipBlankAndCommentLines(lines, nextIdx);
         }
 
-        return new EpkDocument(header, passes, statements);
+        return new EpkDocument(header, passes) { Statements = statements };
     }
 
     private static List<EpkRenderPass> ParseRenderPasses(string json)
@@ -405,6 +439,15 @@ public static class VfxAssetParser
         if (doc.RootElement.ValueKind != JsonValueKind.Object)
         {
             throw new InvalidDataException("Invalid .epk JSON root: expected an object.");
+        }
+
+        foreach (JsonProperty rootMember in doc.RootElement.EnumerateObject())
+        {
+            if (rootMember.Name != "passes")
+            {
+                // The game's .epk files have no other root member; the writer would drop it.
+                throw new InvalidDataException($"Unsupported .epk RenderPasses member '{rootMember.Name}' (only 'passes').");
+            }
         }
 
         if (doc.RootElement.TryGetProperty("passes", out JsonElement passesEl) &&
@@ -418,8 +461,8 @@ public static class VfxAssetParser
                 }
 
                 bool isMain = passEl.TryGetProperty("is_main", out JsonElement im) && im.ValueKind == JsonValueKind.True;
-                string type = passEl.TryGetProperty("type", out JsonElement t) ? t.GetString() ?? string.Empty : string.Empty;
-                string filename = passEl.TryGetProperty("filename", out JsonElement f) ? f.GetString() ?? string.Empty : string.Empty;
+                string type = PassString(passEl, "type", passes.Count);
+                string filename = PassString(passEl, "filename", passes.Count);
 
                 Dictionary<string, object?>? extras = null;
                 foreach (JsonProperty prop in passEl.EnumerateObject())
@@ -440,6 +483,18 @@ public static class VfxAssetParser
         return passes;
     }
 
+    private static string PassString(JsonElement pass, string name, int index)
+    {
+        if (!pass.TryGetProperty(name, out JsonElement value) || value.ValueKind == JsonValueKind.Null)
+        {
+            return string.Empty;
+        }
+
+        return value.ValueKind == JsonValueKind.String
+            ? value.GetString()!
+            : throw new InvalidDataException($".epk pass[{index}] '{name}' must be a string.");
+    }
+
     /// <summary>Validates raw <c>.epk</c> bytes (UTF-16LE BOM, statements, RenderPasses JSON, referenced paths).</summary>
     public static VfxValidationResult ValidateEpk(ReadOnlySpan<byte> bytes, bool requireStrictEncoding = true)
     {
@@ -454,7 +509,7 @@ public static class VfxAssetParser
         try
         {
             EpkDocument doc = ParseEpkText(text);
-            if (doc.Passes.Count == 0 && doc.Statements is not { Count: > 0 })
+            if (doc.Passes.Count == 0 && doc.Statements.Count == 0)
             {
                 warnings.Add(".epk document declares no statements or render passes (it shows nothing).");
             }
@@ -478,13 +533,8 @@ public static class VfxAssetParser
                 }
             }
 
-            foreach (EpkStatement statement in doc.Statements ?? [])
+            foreach (EpkStatement statement in doc.Statements)
             {
-                if (!KnownEpkKeywords.Contains(statement.Keyword))
-                {
-                    warnings.Add($".epk statement '{statement.Keyword}' is not one the game's own .epk files use.");
-                }
-
                 // Quoted arguments holding a '/' are file paths (.ao, .pet, .trl, .fmt); the others are bone names.
                 foreach (string quoted in QuotedTokens(statement.Arguments))
                 {
@@ -500,17 +550,32 @@ public static class VfxAssetParser
             errors.Add(ex.Message);
         }
 
-        return new VfxValidationResult(errors.Count == 0, "epk", errors, warnings, materials, files);
+        return new VfxValidationResult(errors.Count == 0, "epk", errors, warnings, materials) { ReferencedFiles = files };
     }
 
     /// <summary>Serializes an <see cref="EpkDocument"/> as strict PoE 3.29 UTF-16LE BOM + CRLF bytes: the
-    /// <c>RenderPasses</c> block (when there are passes or no statements), then the statement lines.</summary>
+    /// <c>RenderPasses</c> block (when <see cref="EpkDocument.HeaderKeyword"/> is set or there are passes; the game's
+    /// files always have it first), then the statement lines. An empty document is written as an empty file.</summary>
     public static byte[] WriteEpk(EpkDocument doc)
     {
         ArgumentNullException.ThrowIfNull(doc);
         var sb = new StringBuilder();
         IReadOnlyList<EpkStatement> statements = doc.Statements ?? [];
-        if (doc.Passes.Count > 0 || statements.Count == 0)
+        foreach (EpkStatement statement in statements)
+        {
+            if (!KnownEpkKeywords.Contains(statement.Keyword))
+            {
+                throw new ArgumentException($"EpkStatement keyword '{statement.Keyword}' is not one the game's .epk files use.", nameof(doc));
+            }
+
+            RequireNoNewline(statement.Arguments, "EpkStatement.Arguments");
+            if (statement.Arguments.Count(c => c == '"') % 2 != 0)
+            {
+                throw new ArgumentException($"EpkStatement.Arguments has an unclosed quote: {statement.Arguments}", nameof(doc));
+            }
+        }
+
+        if (doc.Passes.Count > 0 || !string.IsNullOrWhiteSpace(doc.HeaderKeyword))
         {
             string header = string.IsNullOrWhiteSpace(doc.HeaderKeyword) ? "RenderPasses" : doc.HeaderKeyword.Trim();
             var passObjs = new List<Dictionary<string, object?>>(doc.Passes.Count);
@@ -579,17 +644,16 @@ public static class VfxAssetParser
             throw new InvalidDataException("Empty .trl document.");
         }
 
-        int? declaredCount = null;
-        int version = 2;
-
-        // Real 3.29 .trl files begin with an optional integer count line followed by "version N" (or directly "version N").
+        // Every game .trl starts with the trail count line, then an optional "version N" line (2 or 4).
         string first = lines[idx].Trim();
-        if (int.TryParse(first, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedCount))
+        if (!int.TryParse(first, NumberStyles.None, CultureInfo.InvariantCulture, out int declaredCount))
         {
-            declaredCount = parsedCount;
-            idx = SkipBlankAndCommentLines(lines, idx + 1);
+            throw new InvalidDataException(
+                $"Invalid .trl trail count line '{first}' (expected the number of trail blocks, such as '1').");
         }
 
+        int version = 0;
+        idx = SkipBlankAndCommentLines(lines, idx + 1);
         if (idx < lines.Length && lines[idx].Trim().StartsWith("version", StringComparison.OrdinalIgnoreCase))
         {
             version = ParseVersionLine(lines[idx], ".trl");
@@ -611,13 +675,13 @@ public static class VfxAssetParser
                 throw new InvalidDataException($"Expected '{{' to start .trl block at line {idx + 1}, found '{lines[idx].Trim()}'.");
             }
 
+            if (gpuJson is not null)
+            {
+                throw new InvalidDataException($"Block at line {idx + 1} follows the JSON block; the JSON block must come last in a .trl document.");
+            }
+
             if (IsJsonBlock(lines, idx))
             {
-                if (gpuJson is not null)
-                {
-                    throw new InvalidDataException($"Second JSON block at line {idx + 1} in .trl document.");
-                }
-
                 (gpuJson, idx) = ExtractJsonBlock(lines, idx, ".trl");
                 continue;
             }
@@ -649,16 +713,16 @@ public static class VfxAssetParser
             trails.Add(new TrlTrailBlock(materialPath, props));
         }
 
-        if (declaredCount.HasValue && declaredCount.Value != trails.Count)
+        if (declaredCount != trails.Count)
         {
             throw new InvalidDataException(
-                $".trl declared trail count ({declaredCount.Value}) does not match parsed block count ({trails.Count}).");
+                $".trl declared trail count ({declaredCount}) does not match parsed block count ({trails.Count}).");
         }
 
-        return new TrlDocument(version, trails, gpuJson);
+        return new TrlDocument(version, trails) { GpuJson = gpuJson };
     }
 
-    /// <summary>Validates raw <c>.trl</c> bytes (UTF-16LE BOM+CRLF, count/version header, balanced blocks, material paths).</summary>
+    /// <summary>Validates raw <c>.trl</c> bytes (UTF-16LE BOM, count/version header, blocks, material paths).</summary>
     public static VfxValidationResult ValidateTrl(ReadOnlySpan<byte> bytes, bool requireStrictEncoding = true)
     {
         var errors = new List<string>();
@@ -701,17 +765,22 @@ public static class VfxAssetParser
     public static byte[] WriteTrl(TrlDocument doc)
     {
         ArgumentNullException.ThrowIfNull(doc);
-        if (doc.Version <= 0)
+        if (doc.Version < 0)
         {
-            throw new ArgumentOutOfRangeException(nameof(doc), "TrlDocument.Version must be positive.");
+            throw new ArgumentOutOfRangeException(nameof(doc), "TrlDocument.Version must be 0 (no 'version' line) or positive.");
         }
 
         var sb = new StringBuilder();
         sb.Append(doc.Trails.Count.ToString(CultureInfo.InvariantCulture)).Append("\r\n");
-        sb.Append("version ").Append(doc.Version.ToString(CultureInfo.InvariantCulture)).Append("\r\n");
+        if (doc.Version > 0)
+        {
+            sb.Append("version ").Append(doc.Version.ToString(CultureInfo.InvariantCulture)).Append("\r\n");
+        }
 
         foreach (TrlTrailBlock trail in doc.Trails)
         {
+            RequireNoQuoteOrNewline(trail.MaterialPath, "TrlTrailBlock.MaterialPath");
+            RequireProperties(trail.Properties, "TrlTrailBlock.Properties");
             sb.Append("{\r\n");
             if (!string.IsNullOrWhiteSpace(trail.MaterialPath))
             {
@@ -801,10 +870,16 @@ public static class VfxAssetParser
         return version;
     }
 
-    // The game appends a JSON object ({"gpu_emitters": [...]}) to many .pet and .trl files; its first line is a key.
+    // The game appends a JSON object ({"gpu_emitters": [...]}) to many .pet and .trl files: "{" alone on a line, then
+    // a line starting with a key. No game file has comment lines inside it, so they are not skipped here.
     private static bool IsJsonBlock(string[] lines, int openLineIndex)
     {
-        int next = SkipBlankAndCommentLines(lines, openLineIndex + 1);
+        int next = openLineIndex + 1;
+        while (next < lines.Length && lines[next].Trim().Length == 0)
+        {
+            next++;
+        }
+
         return next < lines.Length && lines[next].TrimStart().StartsWith('"');
     }
 
@@ -867,11 +942,74 @@ public static class VfxAssetParser
         throw new InvalidDataException($"Unclosed JSON block starting at line {openLineIndex + 1} in {ext} document.");
     }
 
+    // Writes the JSON block in the shape the parser (and the game's files) use: "{" alone on the first line, the first
+    // member on the next one, LF line endings inside the block like the game's own.
     private static void AppendGpuJson(StringBuilder sb, string? gpuJson)
     {
-        if (!string.IsNullOrWhiteSpace(gpuJson))
+        if (gpuJson is null)
         {
-            sb.Append(NormalizeCrlf(gpuJson.Trim())).Append("\r\n");
+            return;
+        }
+
+        string json;
+        try
+        {
+            using JsonDocument parsed = JsonDocument.Parse(gpuJson, GameJsonOptions);
+            if (parsed.RootElement.ValueKind != JsonValueKind.Object || !parsed.RootElement.EnumerateObject().Any())
+            {
+                throw new ArgumentException("GpuJson must be a JSON object with at least one member.", nameof(gpuJson));
+            }
+
+            string[] jsonLines = SplitLines(gpuJson.Trim());
+            json = jsonLines[0].Trim() == "{" && jsonLines.Skip(1).FirstOrDefault(l => l.Trim().Length > 0)?.TrimStart().StartsWith('"') == true
+                ? string.Join('\n', jsonLines)
+                : JsonSerializer.Serialize(parsed.RootElement, IndentedJsonOptions).ReplaceLineEndings("\n");
+        }
+        catch (JsonException ex)
+        {
+            throw new ArgumentException($"GpuJson is not valid JSON: {ex.Message}", nameof(gpuJson), ex);
+        }
+
+        sb.Append(json).Append("\r\n");
+    }
+
+    // The writers' text grammar is line based: a field must not break it.
+    private static void RequireToken(string value, string field)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Any(c => char.IsWhiteSpace(c) || c is '"' or '{' or '}'))
+        {
+            throw new ArgumentException($"{field} must be one word without spaces, quotes or braces: '{value}'.");
+        }
+    }
+
+    private static void RequireNoNewline(string? value, string field)
+    {
+        if (value is not null && value.AsSpan().IndexOfAny('\r', '\n') >= 0)
+        {
+            throw new ArgumentException($"{field} must not contain a line break.");
+        }
+    }
+
+    private static void RequireNoQuoteOrNewline(string? value, string field)
+    {
+        RequireNoNewline(value, field);
+        if (value is not null && value.Contains('"'))
+        {
+            throw new ArgumentException($"{field} must not contain a quote: '{value}'.");
+        }
+    }
+
+    private static void RequireProperties(IReadOnlyList<KeyValuePair<string, string>> properties, string field)
+    {
+        // Keys may be "{" and "}": the parser keeps nested block lines (curves) as properties.
+        foreach (var (key, value) in properties)
+        {
+            if (string.IsNullOrEmpty(key) || key.Any(c => char.IsWhiteSpace(c) || c == '='))
+            {
+                throw new ArgumentException($"{field} key must be one word without spaces or '=': '{key}'.");
+            }
+
+            RequireNoNewline(value, field + " value");
         }
     }
 
