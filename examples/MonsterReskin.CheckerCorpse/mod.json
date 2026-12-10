@@ -8,12 +8,19 @@
     "0.5.2-beta"
   ],
   "kind": "feature",
+  "depends": [
+    "Game"
+  ],
   "enabled": true,
   "nativeClient": {
     "required": true,
-    "payloadDir": "client/overlay",
+    "sdkVersionRange": ">=0.4.0 <2.0.0",
     "supportedBuilds": [
       "3.29.3d"
+    ],
+    "payloadDir": "client",
+    "datPatches": [
+      "patches/checker-corpse.datpatch.json"
     ],
     "contentRegistries": [
       {

@@ -14,6 +14,7 @@ public sealed class CheckerCorpseTests
     private const string NewAo = "Metadata/Monsters/Mods/checker-corpse/CheckerCorpse.ao";
     private const string StockSkin = "Art/Models/NPC/wounded/WoundedMale1Zombie/WoundedMale1Zombie.sm";
     private const string NewSkin = "Art/Models/Mods/checker-corpse/CheckerCorpse.sm";
+    private const string StockAo = "Metadata/Monsters/Zombies/Drowned/Bite.ao"; // ZombieBite's AOFiles on 3.29.3d
 
     [Fact]
     public void TheExampleValidatesWithNoDiagnostics()
@@ -30,6 +31,20 @@ public sealed class CheckerCorpseTests
     }
 
     [Fact]
+    public void TheManifestDeclaresThePatchWhereWaypointLooksForIt()
+    {
+        string dir = ExampleDir();
+        DualModManifest manifest = DualModManifest.LoadFromFile(Path.Combine(dir, "mod.json"));
+        NativeClientManifest client = Assert.IsType<NativeClientManifest>(manifest.NativeClient);
+        string rel = Assert.Single(client.DatPatches);
+        // Waypoint resolves datPatches under payloadDir (WaypointModInstaller.TryLoadPackageDatPatch).
+        string path = Path.Combine(dir, client.PayloadDir, rel);
+        DatPatchDocument patch = DatPatchDocument.LoadFromFile(path);
+        Assert.Equal(manifest.Id, patch.ModId);
+        Assert.True(File.Exists(Path.Combine(dir, client.PayloadDir, NewAo)), "the .ao must sit in the payload");
+    }
+
+    [Fact]
     public void TheMergeAppendsACloneOfTheStockZombieWithTheNewIdAndAo()
     {
         Dat64TableSchema schema = Dat64SchemaRegistry.LoadDefault329().GetRequiredTable("MonsterVarieties");
@@ -40,7 +55,7 @@ public sealed class CheckerCorpseTests
             ["MonsterVarieties"] = BuildStock(schema, ["Metadata/Monsters/Zombies/ZombieBasic", StockId, "Metadata/Monsters/Zombies/ZombieOther"]),
         });
         DatPatchDocument patch = DatPatchDocument.LoadFromFile(
-            Path.Combine(ExampleDir(), "client", "patches", "checker-corpse.datpatch.json"));
+            Path.Combine(Payload(), "patches", "checker-corpse.datpatch.json"));
 
         DatPatchMergeResult result = DatPatchMerger.Merge(stock, [patch]);
 
@@ -49,7 +64,7 @@ public sealed class CheckerCorpseTests
         Assert.Equal(NewId, merged.ReadString(3, id.Offset));
         Assert.Equal([NewAo], merged.ReadStringArray(3, ao.Offset));
         Assert.Equal(merged.ReadInt32(1, size.Offset), merged.ReadInt32(3, size.Offset)); // cloned from the zombie's row
-        Assert.Equal(["Metadata/Monsters/Zombies/Drowned/Bite.ao"], merged.ReadStringArray(1, ao.Offset));
+        Assert.Equal([StockAo], merged.ReadStringArray(1, ao.Offset));
 
         ContentRowMapEntry entry = result.RowMap.Tables["MonsterVarieties"].Entries["checker_corpse"];
         Assert.Equal(3, entry.RowIndex);
@@ -62,12 +77,11 @@ public sealed class CheckerCorpseTests
     [Fact]
     public void TheAoSwapsTheStockSkinForTheNewOne()
     {
-        string overlay = Path.Combine(ExampleDir(), "client", "overlay");
-        byte[] bytes = File.ReadAllBytes(Path.Combine(overlay, NewAo));
+        byte[] bytes = File.ReadAllBytes(Path.Combine(Payload(), NewAo));
         Assert.Equal([0xFF, 0xFE], bytes[..2]); // the game's .ao files are UTF-16LE with a BOM
         string text = Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
 
-        Assert.Contains("extends \"Metadata/Monsters/Zombies/Drowned/Bite\"", text, StringComparison.Ordinal);
+        Assert.Contains($"extends \"{StockAo[..^3]}\"", text, StringComparison.Ordinal); // the stock row's .ao
         int remove = text.IndexOf($"remove_skin = \"{StockSkin}\"", StringComparison.Ordinal);
         int add = text.IndexOf($"skin = \"{NewSkin}\"", StringComparison.Ordinal);
         Assert.True(remove >= 0 && add > remove, text);
@@ -76,9 +90,9 @@ public sealed class CheckerCorpseTests
     [Fact]
     public void EveryNewFileTheModNamesIsInTheOverlay()
     {
-        string overlay = Path.Combine(ExampleDir(), "client", "overlay");
-        string sm = Encoding.Unicode.GetString(File.ReadAllBytes(Path.Combine(overlay, NewSkin)));
-        string mat = File.ReadAllText(Path.Combine(overlay, "Art/Models/Mods/checker-corpse/CheckerCorpse.mat"));
+        string overlay = Payload();
+        string sm = Utf16NoBom(Path.Combine(overlay, NewSkin));
+        string mat = Utf16NoBom(Path.Combine(overlay, "Art/Models/Mods/checker-corpse/CheckerCorpse.mat"));
         Assert.Contains("\"Art/Models/Mods/checker-corpse/CheckerCorpse.mat\"", sm, StringComparison.Ordinal);
         Assert.Contains("\"Art/Textures/Mods/checker-corpse/checker_colour.dds\"", mat, StringComparison.Ordinal);
 
@@ -90,11 +104,22 @@ public sealed class CheckerCorpseTests
         Assert.Equal(71, BinaryPrimitives.ReadInt32LittleEndian(dds.AsSpan(128))); // DXGI_FORMAT_BC1_UNORM
     }
 
+    /// <summary>The game's .sm and .mat files are UTF-16LE without a BOM.</summary>
+    private static string Utf16NoBom(string path)
+    {
+        byte[] bytes = File.ReadAllBytes(path);
+        Assert.False(bytes is [0xFF, 0xFE, ..], path + " has a BOM");
+        Assert.True(bytes.Length > 2 && bytes[1] == 0, path + " is not UTF-16LE");
+        return Encoding.Unicode.GetString(bytes);
+    }
+
+    private static string Payload() => Path.Combine(ExampleDir(), "client");
+
     private static Dat64ColumnSchema Column(Dat64TableSchema schema, string name) =>
         schema.Columns.Single(c => c.Name == name);
 
     /// <summary>Rows with the given Ids; every other string empty, every array empty, ObjectSize 3 + row, HASH16 1000 + row,
-    /// and Bite's .ao on each row's AOFiles.</summary>
+    /// and the stock zombie's .ao on each row's AOFiles.</summary>
     private static byte[] BuildStock(Dat64TableSchema schema, string[] ids)
     {
         using var data = new MemoryStream();
@@ -118,7 +143,7 @@ public sealed class CheckerCorpseTests
             {
                 if (c.Name == "AOFiles")
                 {
-                    ulong ao = Str("Metadata/Monsters/Zombies/Drowned/Bite.ao");
+                    ulong ao = Str(StockAo);
                     ulong list = (ulong)data.Length;
                     BinaryPrimitives.WriteUInt64LittleEndian(u64, ao);
                     data.Write(u64);
