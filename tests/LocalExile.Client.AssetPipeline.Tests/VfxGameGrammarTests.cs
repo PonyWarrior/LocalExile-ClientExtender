@@ -196,6 +196,14 @@ public sealed class VfxGameGrammarTests
     }
 
     [Fact]
+    public void EpkRenderPassesLineMustBeFollowedByJson()
+    {
+        VfxValidationResult r = VfxAssetParser.ValidateEpk(Utf16("RenderPasses\r\nAttachedObject \"<root>\" \"a/b.ao\"\r\n"));
+
+        Assert.Contains("RenderPasses must be followed by a JSON object", Assert.Single(r.Errors));
+    }
+
+    [Fact]
     public void EpkWarnsOnAnUnknownStatementAndOnAnEmptyFile()
     {
         VfxValidationResult unknown = VfxAssetParser.ValidateEpk(Utf16("SpawnDragon \"a/b.ao\"\r\n"));
