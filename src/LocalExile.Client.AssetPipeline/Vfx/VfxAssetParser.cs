@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 
 namespace LocalExile.Client.AssetPipeline.Vfx;
@@ -102,7 +103,12 @@ public sealed record TrlDocument(
 public static class VfxAssetParser
 {
     private static readonly Encoding Utf16LeWithBom = new UnicodeEncoding(bigEndian: false, byteOrderMark: true);
-    private static readonly JsonSerializerOptions IndentedJsonOptions = new() { WriteIndented = true };
+    // Relaxed escaping keeps non-ASCII text and '<' as written instead of \uXXXX escapes.
+    private static readonly JsonSerializerOptions IndentedJsonOptions = new()
+    {
+        WriteIndented = true,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
 
     // Some of the game's own JSON blocks end an array with a trailing comma.
     private static readonly JsonDocumentOptions GameJsonOptions = new() { AllowTrailingCommas = true };
@@ -313,9 +319,15 @@ public static class VfxAssetParser
         sb.Append(doc.Emitters.Count.ToString(CultureInfo.InvariantCulture)).Append("\r\n");
         foreach (PetEmitterBlock emitter in doc.Emitters)
         {
-            RequireToken(emitter.EmitterType, "PetEmitterBlock.EmitterType");
+            if (!KnownEmitterTypes.Contains(emitter.EmitterType))
+            {
+                throw new ArgumentException(
+                    $"PetEmitterBlock.EmitterType '{emitter.EmitterType}' is not one the game's own .pet files use (the client fails with 'Emitter type incorrect').",
+                    nameof(doc));
+            }
+
             RequireNoQuoteOrNewline(emitter.MaterialPath, "PetEmitterBlock.MaterialPath");
-            RequireProperties(emitter.Properties, "PetEmitterBlock.Properties");
+            RequireProperties(emitter.Properties, "PetEmitterBlock.Properties", rejectMaterialKey: false);
             sb.Append("{\r\n");
             sb.Append('\t').Append(emitter.EmitterType).Append("\r\n");
             if (!string.IsNullOrWhiteSpace(emitter.MaterialPath))
@@ -568,16 +580,21 @@ public static class VfxAssetParser
                 throw new ArgumentException($"EpkStatement keyword '{statement.Keyword}' is not one the game's .epk files use.", nameof(doc));
             }
 
-            RequireNoNewline(statement.Arguments, "EpkStatement.Arguments");
-            if (statement.Arguments.Count(c => c == '"') % 2 != 0)
+            string arguments = statement.Arguments ?? string.Empty;
+            RequireNoNewline(arguments, "EpkStatement.Arguments");
+            if (arguments.Count(c => c == '"') % 2 != 0)
             {
-                throw new ArgumentException($"EpkStatement.Arguments has an unclosed quote: {statement.Arguments}", nameof(doc));
+                throw new ArgumentException($"EpkStatement.Arguments has an unclosed quote: {arguments}", nameof(doc));
             }
         }
 
         if (doc.Passes.Count > 0 || !string.IsNullOrWhiteSpace(doc.HeaderKeyword))
         {
-            string header = string.IsNullOrWhiteSpace(doc.HeaderKeyword) ? "RenderPasses" : doc.HeaderKeyword.Trim();
+            if (!string.IsNullOrWhiteSpace(doc.HeaderKeyword) && !string.Equals(doc.HeaderKeyword, "RenderPasses", StringComparison.Ordinal))
+            {
+                throw new ArgumentException($"EpkDocument.HeaderKeyword must be empty or 'RenderPasses': '{doc.HeaderKeyword}'.", nameof(doc));
+            }
+
             var passObjs = new List<Dictionary<string, object?>>(doc.Passes.Count);
             foreach (EpkRenderPass p in doc.Passes)
             {
@@ -591,6 +608,11 @@ public static class VfxAssetParser
                 {
                     foreach (var (k, v) in p.ExtraFields)
                     {
+                        if (k is "is_main" or "type" or "filename")
+                        {
+                            throw new ArgumentException($"EpkRenderPass.ExtraFields must not contain '{k}'; use the {k} property.", nameof(doc));
+                        }
+
                         dict[k] = v;
                     }
                 }
@@ -600,7 +622,7 @@ public static class VfxAssetParser
 
             var rootObj = new Dictionary<string, object?> { ["passes"] = passObjs };
             string json = NormalizeCrlf(JsonSerializer.Serialize(rootObj, IndentedJsonOptions));
-            sb.Append(header).Append("\r\n").Append(json).Append("\r\n");
+            sb.Append("RenderPasses\r\n").Append(json).Append("\r\n");
         }
 
         foreach (EpkStatement statement in statements)
@@ -735,6 +757,11 @@ public static class VfxAssetParser
         try
         {
             TrlDocument doc = ParseTrlText(text);
+            if (doc.Version != 0 && doc.Version is not (2 or 4))
+            {
+                warnings.Add($".trl version {doc.Version} is not one the game's own .trl files use (2 or 4).");
+            }
+
             if (doc.Trails.Count == 0 && doc.GpuJson is null)
             {
                 warnings.Add(".trl file contains zero trail blocks (it draws nothing).");
@@ -780,7 +807,7 @@ public static class VfxAssetParser
         foreach (TrlTrailBlock trail in doc.Trails)
         {
             RequireNoQuoteOrNewline(trail.MaterialPath, "TrlTrailBlock.MaterialPath");
-            RequireProperties(trail.Properties, "TrlTrailBlock.Properties");
+            RequireProperties(trail.Properties, "TrlTrailBlock.Properties", rejectMaterialKey: true);
             sb.Append("{\r\n");
             if (!string.IsNullOrWhiteSpace(trail.MaterialPath))
             {
@@ -944,7 +971,7 @@ public static class VfxAssetParser
 
     // Writes the JSON block in the shape the parser (and the game's files) use: "{" alone on the first line, the first
     // member on the next one, LF line endings inside the block like the game's own.
-    private static void AppendGpuJson(StringBuilder sb, string? gpuJson)
+    private static void AppendGpuJson(StringBuilder sb, string? gpuJson, string paramName = "doc")
     {
         if (gpuJson is null)
         {
@@ -957,7 +984,7 @@ public static class VfxAssetParser
             using JsonDocument parsed = JsonDocument.Parse(gpuJson, GameJsonOptions);
             if (parsed.RootElement.ValueKind != JsonValueKind.Object || !parsed.RootElement.EnumerateObject().Any())
             {
-                throw new ArgumentException("GpuJson must be a JSON object with at least one member.", nameof(gpuJson));
+                throw new ArgumentException("GpuJson must be a JSON object with at least one member.", paramName);
             }
 
             string[] jsonLines = SplitLines(gpuJson.Trim());
@@ -967,49 +994,68 @@ public static class VfxAssetParser
         }
         catch (JsonException ex)
         {
-            throw new ArgumentException($"GpuJson is not valid JSON: {ex.Message}", nameof(gpuJson), ex);
+            throw new ArgumentException($"GpuJson is not valid JSON: {ex.Message}", paramName, ex);
         }
 
         sb.Append(json).Append("\r\n");
     }
 
     // The writers' text grammar is line based: a field must not break it.
-    private static void RequireToken(string value, string field)
-    {
-        if (string.IsNullOrWhiteSpace(value) || value.Any(c => char.IsWhiteSpace(c) || c is '"' or '{' or '}'))
-        {
-            throw new ArgumentException($"{field} must be one word without spaces, quotes or braces: '{value}'.");
-        }
-    }
-
-    private static void RequireNoNewline(string? value, string field)
+    private static void RequireNoNewline(string? value, string field, string paramName = "doc")
     {
         if (value is not null && value.AsSpan().IndexOfAny('\r', '\n') >= 0)
         {
-            throw new ArgumentException($"{field} must not contain a line break.");
+            throw new ArgumentException($"{field} must not contain a line break.", paramName);
         }
     }
 
-    private static void RequireNoQuoteOrNewline(string? value, string field)
+    private static void RequireNoQuoteOrNewline(string? value, string field, string paramName = "doc")
     {
         RequireNoNewline(value, field);
         if (value is not null && value.Contains('"'))
         {
-            throw new ArgumentException($"{field} must not contain a quote: '{value}'.");
+            throw new ArgumentException($"{field} must not contain a quote: '{value}'.", paramName);
         }
     }
 
-    private static void RequireProperties(IReadOnlyList<KeyValuePair<string, string>> properties, string field)
+    private static void RequireProperties(IReadOnlyList<KeyValuePair<string, string>> properties, string field, bool rejectMaterialKey, string paramName = "doc")
     {
-        // Keys may be "{" and "}": the parser keeps nested block lines (curves) as properties.
+        // Keys may be "{" and "}": the parser keeps nested block lines (curves) as properties, so they must balance.
+        int depth = 0;
         foreach (var (key, value) in properties)
         {
             if (string.IsNullOrEmpty(key) || key.Any(c => char.IsWhiteSpace(c) || c == '='))
             {
-                throw new ArgumentException($"{field} key must be one word without spaces or '=': '{key}'.");
+                throw new ArgumentException($"{field} key must be one word without spaces or '=': '{key}'.", paramName);
+            }
+
+            // A quoted key reads back as the material path, a '//' key as a comment.
+            if (key.StartsWith('"') || key.StartsWith("//", StringComparison.Ordinal))
+            {
+                throw new ArgumentException($"{field} key must not start with a quote or '//': '{key}'.", paramName);
+            }
+
+            if (rejectMaterialKey && string.Equals(key, "material", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ArgumentException($"{field} key 'material' is read back as MaterialPath; set MaterialPath instead.", paramName);
+            }
+
+            depth += key == "{" ? 1 : key == "}" ? -1 : 0;
+            if (depth < 0)
+            {
+                throw new ArgumentException($"{field} has a '}}' key without a matching '{{' key.", paramName);
             }
 
             RequireNoNewline(value, field + " value");
+            if (value is not null && value.TrimStart().StartsWith('='))
+            {
+                throw new ArgumentException($"{field} value must not start with '=' (the reader drops it): '{value}'.", paramName);
+            }
+        }
+
+        if (depth != 0)
+        {
+            throw new ArgumentException($"{field} has a '{{' key without a matching '}}' key.", paramName);
         }
     }
 

@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json.Nodes;
 using LocalExile.Client.AssetPipeline.Vfx;
 using Xunit;
 
@@ -83,6 +84,7 @@ public sealed class VfxGameGrammarTests
         Assert.Equal(3, again.Version);
         Assert.Single(again.Emitters);
         Assert.Equal(doc.Emitters[0].Properties, again.Emitters[0].Properties);
+        Assert.Throws<ArgumentException>(() => VfxAssetParser.WritePet(doc with { Emitters = [new PetEmitterBlock("PointEmitter", "a/b.mat", [new("}", ""), new("{", "")])] }));
         Assert.NotNull(again.GpuJson);
         Assert.Equal(doc.GpuJson!.ReplaceLineEndings(), again.GpuJson!.ReplaceLineEndings());
     }
@@ -150,6 +152,7 @@ public sealed class VfxGameGrammarTests
         Assert.Equal(json, doc.GpuJson);
         Assert.Equal(json, again.GpuJson);
         Assert.Equal(doc.Emitters[0].Properties, again.Emitters[0].Properties);
+        Assert.Throws<ArgumentException>(() => VfxAssetParser.WritePet(doc with { Emitters = [new PetEmitterBlock("PointEmitter", "a/b.mat", [new("}", ""), new("{", "")])] }));
     }
 
     [Fact]
@@ -161,7 +164,8 @@ public sealed class VfxGameGrammarTests
         PetDocument again = VfxAssetParser.ParsePet(bytes);
 
         Assert.True(VfxAssetParser.ValidatePet(bytes).IsValid);
-        Assert.Contains("gpu_emitters", again.GpuJson);
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(doc.GpuJson!), JsonNode.Parse(again.GpuJson!)));
+        Assert.StartsWith("{\n", again.GpuJson);
         Assert.Throws<ArgumentException>(() => VfxAssetParser.WritePet(doc with { GpuJson = "hello" }));
         Assert.Throws<ArgumentException>(() => VfxAssetParser.WritePet(doc with { GpuJson = "[1]" }));
         Assert.Throws<ArgumentException>(() => VfxAssetParser.WritePet(doc with { GpuJson = "{}" }));
@@ -174,11 +178,47 @@ public sealed class VfxGameGrammarTests
     [InlineData("PointEmitter", "a/b\n.mat", "k")]
     [InlineData("PointEmitter", "a/b.mat", "two words")]
     [InlineData("PointEmitter", "a/b.mat", "a=b")]
+    [InlineData("Point{Emitter", "a/b.mat", "k")]
+    [InlineData("Point\"Emitter", "a/b.mat", "k")]
+    [InlineData("PointEmiter", "a/b.mat", "k")]
+    [InlineData("PointEmitter", "", "\"x.mat\"")]
+    [InlineData("PointEmitter", "a/b.mat", "//k")]
+    [InlineData("PointEmitter", "a/b.mat", "{")]
+    [InlineData("PointEmitter", "a/b.mat", "}")]
     public void PetWriterRejectsFieldsThatWouldBreakTheFile(string type, string material, string key)
     {
         var doc = new PetDocument(3, [new PetEmitterBlock(type, material, [new(key, "1")])]);
 
+        ArgumentException ex = Assert.Throws<ArgumentException>(() => VfxAssetParser.WritePet(doc));
+        Assert.Equal("doc", ex.ParamName);
+    }
+
+    [Theory]
+    [InlineData("a\nb")]
+    [InlineData("=1")]
+    public void PetWriterRejectsAValueThatWouldReadBackDifferently(string value)
+    {
+        var doc = new PetDocument(3, [new PetEmitterBlock("PointEmitter", "a/b.mat", [new("k", value)])]);
+
         Assert.Throws<ArgumentException>(() => VfxAssetParser.WritePet(doc));
+    }
+
+    [Fact]
+    public void PetWriterKeepsBalancedNestedBlocks()
+    {
+        var doc = new PetDocument(3, [new PetEmitterBlock("PointEmitter", "a/b.mat", [new("curve", ""), new("{", ""), new("0", "1"), new("}", "")])]);
+
+        PetDocument again = VfxAssetParser.ParsePet(VfxAssetParser.WritePet(doc));
+
+        Assert.Equal(doc.Emitters[0].Properties, again.Emitters[0].Properties);
+        Assert.Throws<ArgumentException>(() => VfxAssetParser.WritePet(doc with { Emitters = [new PetEmitterBlock("PointEmitter", "a/b.mat", [new("}", ""), new("{", "")])] }));
+    }
+
+    [Fact]
+    public void PetAndTrlListNoReferencedFiles()
+    {
+        Assert.Empty(VfxAssetParser.ValidatePet(Utf16("1\r\n" + Emitter)).ReferencedFiles);
+        Assert.Empty(VfxAssetParser.ValidateTrl(Utf16("1\r\n{\r\n\tmaterial \"a/t.mat\"\r\n}\r\n")).ReferencedFiles);
     }
 
     [Fact]
@@ -233,18 +273,36 @@ public sealed class VfxGameGrammarTests
         Assert.Contains(message, Assert.Single(r.Errors));
     }
 
-    [Fact]
-    public void TrlWriterRejectsAQuoteInTheMaterial()
+    [Theory]
+    [InlineData("a/\"t.mat", "width", "4")]
+    [InlineData("a/t.mat", "two words", "4")]
+    [InlineData("a/t.mat", "width", "4\r\n5")]
+    [InlineData("a/t.mat", "Material", "\"b/t.mat\"")]
+    [InlineData("a/t.mat", "{", "")]
+    [InlineData("a/t.mat", "width", "=4")]
+    public void TrlWriterRejectsFieldsThatWouldBreakTheFile(string material, string key, string value)
     {
-        var doc = new TrlDocument(2, [new TrlTrailBlock("a/\"t.mat", [])]);
+        var doc = new TrlDocument(2, [new TrlTrailBlock(material, [new(key, value)])]);
 
         Assert.Throws<ArgumentException>(() => VfxAssetParser.WriteTrl(doc));
+    }
+
+    [Theory]
+    [InlineData("version 3\r\n", true)]
+    [InlineData("version 4\r\n", false)]
+    [InlineData("", false)]
+    public void TrlVersionTheGameDoesNotUseWarns(string versionLine, bool warns)
+    {
+        VfxValidationResult r = VfxAssetParser.ValidateTrl(Utf16("1\r\n" + versionLine + "{\r\n\tmaterial \"a/t.mat\"\r\n}\r\n"));
+
+        Assert.True(r.IsValid);
+        Assert.Equal(warns, r.Warnings.Any(w => w.Contains("(2 or 4)", StringComparison.Ordinal)));
     }
 
     [Fact]
     public void TrlWithNoTrailsAndNoJsonWarnsInsteadOfFailing()
     {
-        VfxValidationResult r = VfxAssetParser.ValidateTrl(Utf16("0\r\nversion 3\r\n"));
+        VfxValidationResult r = VfxAssetParser.ValidateTrl(Utf16("0\r\nversion 4\r\n"));
 
         Assert.True(r.IsValid);
         Assert.Contains("zero trail blocks", Assert.Single(r.Warnings));
@@ -356,5 +414,38 @@ public sealed class VfxGameGrammarTests
         var doc = new EpkDocument(string.Empty, []) { Statements = [new EpkStatement(keyword, arguments)] };
 
         Assert.Throws<ArgumentException>(() => VfxAssetParser.WriteEpk(doc));
+    }
+
+    [Theory]
+    [InlineData("Foo")]
+    [InlineData("renderpasses")]
+    [InlineData("RenderPasses\r\nX")]
+    public void EpkWriterRejectsAHeaderOtherThanRenderPasses(string header)
+    {
+        Assert.Throws<ArgumentException>(() => VfxAssetParser.WriteEpk(new EpkDocument(header, [])));
+    }
+
+    [Theory]
+    [InlineData("type")]
+    [InlineData("filename")]
+    [InlineData("is_main")]
+    public void EpkWriterRejectsExtraFieldsThatShadowThePassFields(string key)
+    {
+        var pass = new EpkRenderPass(true, "Append", "a/b.mat", new Dictionary<string, object?> { [key] = 5 });
+
+        Assert.Throws<ArgumentException>(() => VfxAssetParser.WriteEpk(new EpkDocument("RenderPasses", [pass])));
+    }
+
+    [Fact]
+    public void EpkWriterTreatsNullArgumentsAsEmptyAndKeepsTextUnescaped()
+    {
+        var pass = new EpkRenderPass(true, "Append", "a/é<.mat");
+        var doc = new EpkDocument("", [pass]) { Statements = [new EpkStatement("ParticleEffect", null!)] };
+
+        byte[] bytes = VfxAssetParser.WriteEpk(doc);
+        string text = Encoding.Unicode.GetString(bytes[2..]);
+
+        Assert.Contains("a/é<.mat", text);
+        Assert.Equal("a/é<.mat", Assert.Single(VfxAssetParser.ParseEpk(bytes).Passes).Filename);
     }
 }
