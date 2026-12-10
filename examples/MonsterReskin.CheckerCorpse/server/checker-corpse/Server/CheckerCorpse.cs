@@ -47,7 +47,7 @@ public sealed class CheckerCorpse : IMod
                 TimingFrom = stock.Id,
             });
         }
-        catch (ArgumentException e) // another mod made the stock zombie a re-skin itself
+        catch (ArgumentException e) // a re-skin chain with another mod's overlay
         {
             mod.Log($"cannot register {Id}: {e.Message}");
             return;
