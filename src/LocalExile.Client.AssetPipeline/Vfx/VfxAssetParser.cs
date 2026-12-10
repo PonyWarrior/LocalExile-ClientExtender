@@ -12,7 +12,8 @@ public sealed record VfxValidationResult(
     string Format,
     IReadOnlyList<string> Errors,
     IReadOnlyList<string> Warnings,
-    IReadOnlyList<string> ReferencedMaterials);
+    IReadOnlyList<string> ReferencedMaterials,
+    IReadOnlyList<string>? ReferencedFiles = null);
 
 /// <summary>
 /// Represents one emitter block inside a Path of Exile 3.29 <c>.pet</c> particle system file.
@@ -23,11 +24,14 @@ public sealed record PetEmitterBlock(
     IReadOnlyList<KeyValuePair<string, string>> Properties);
 
 /// <summary>
-/// Represents a parsed Path of Exile 3.29 <c>.pet</c> particle system definition.
+/// Represents a parsed Path of Exile 3.29 <c>.pet</c> particle system definition: an optional <c>version N</c> line
+/// (<see cref="Version"/>, 0 when the file has none), the emitter count line, the emitter blocks, and an optional
+/// trailing JSON block (<c>{"gpu_emitters": [...]}</c>) kept verbatim in <see cref="GpuJson"/>.
 /// </summary>
 public sealed record PetDocument(
     int Version,
-    IReadOnlyList<PetEmitterBlock> Emitters);
+    IReadOnlyList<PetEmitterBlock> Emitters,
+    string? GpuJson = null);
 
 /// <summary>
 /// Represents a single render pass inside a Path of Exile 3.29 <c>.epk</c> effect pack JSON payload.
@@ -39,11 +43,22 @@ public sealed record EpkRenderPass(
     IReadOnlyDictionary<string, object?>? ExtraFields = null);
 
 /// <summary>
-/// Represents a parsed Path of Exile 3.29 <c>.epk</c> effect pack definition.
+/// Represents one statement line of a Path of Exile 3.29 <c>.epk</c> effect pack, such as
+/// <c>AttachedObject "&lt;root&gt;" "Metadata/.../x.ao"</c> or <c>ParticleEffect "grp_*" "Metadata/.../x.pet"</c>.
+/// <see cref="Arguments"/> is the rest of the line as written (quotes kept).
+/// </summary>
+public sealed record EpkStatement(
+    string Keyword,
+    string Arguments);
+
+/// <summary>
+/// Represents a parsed Path of Exile 3.29 <c>.epk</c> effect pack definition: statement lines and an optional
+/// <c>RenderPasses</c> JSON block.
 /// </summary>
 public sealed record EpkDocument(
     string HeaderKeyword,
-    IReadOnlyList<EpkRenderPass> Passes);
+    IReadOnlyList<EpkRenderPass> Passes,
+    IReadOnlyList<EpkStatement>? Statements = null);
 
 /// <summary>
 /// Represents one trail block inside a Path of Exile 3.29 <c>.trl</c> ribbon/trail definition.
@@ -53,21 +68,43 @@ public sealed record TrlTrailBlock(
     IReadOnlyList<KeyValuePair<string, string>> Properties);
 
 /// <summary>
-/// Represents a parsed Path of Exile 3.29 <c>.trl</c> trail effect definition.
+/// Represents a parsed Path of Exile 3.29 <c>.trl</c> trail effect definition, with the optional trailing JSON block
+/// (<c>{"gpu_emitters": [...]}</c>) kept verbatim in <see cref="GpuJson"/>.
 /// </summary>
 public sealed record TrlDocument(
     int Version,
-    IReadOnlyList<TrlTrailBlock> Trails);
+    IReadOnlyList<TrlTrailBlock> Trails,
+    string? GpuJson = null);
 
 /// <summary>
 /// Pure-C# parser, validator, and UTF-16LE BOM+CRLF writer for Path of Exile 3.29.3d VFX assets:
-/// <c>.pet</c> (particle emitters), <c>.epk</c> (effect pack render passes), and <c>.trl</c> (ribbon trails).
-/// All three formats belong to PoE 3.29's strict UTF-16LE BOM (<c>FF FE</c>) + CRLF text family.
+/// <c>.pet</c> (particle emitters), <c>.epk</c> (effect packs), and <c>.trl</c> (ribbon trails).
+/// The game's files are UTF-16LE with a BOM (<c>FF FE</c>). The writer uses CRLF; the reader also accepts bare LF,
+/// which the game's own files use in their JSON blocks and sometimes throughout.
 /// </summary>
 public static class VfxAssetParser
 {
     private static readonly Encoding Utf16LeWithBom = new UnicodeEncoding(bigEndian: false, byteOrderMark: true);
     private static readonly JsonSerializerOptions IndentedJsonOptions = new() { WriteIndented = true };
+
+    // Some of the game's own JSON blocks end an array with a trailing comma.
+    private static readonly JsonDocumentOptions GameJsonOptions = new() { AllowTrailingCommas = true };
+
+    // Every emitter type and .epk statement keyword found in the 3.29.3d client's .pet and .epk files.
+    private static readonly HashSet<string> KnownEmitterTypes = new(StringComparer.Ordinal)
+    {
+        "PointEmitter", "LineEmitter", "CylinderEmitter", "CircleEmitter", "SphereEmitter", "AxisAlignedBoxEmitter",
+        "SphereSurfaceEmitter", "CircleAxisEmitter", "CylinderAxisEmitter",
+    };
+
+    private static readonly HashSet<string> KnownEpkKeywords = new(StringComparer.Ordinal)
+    {
+        "ParticleEffect", "TrailEffect", "AttachedObject", "AttachedObjectEx", "AttachedObjectBoneIndex",
+        "ChildAttachedObject", "ParentOnlyEffects", "ApplyToAllPasses", "FadeDurations", "HideFirstPassAfterDelay",
+        "HideFirstPassAfterDelayForDuration", "HideFirstPassUsingEPKParameter", "HideFirstPassUsingTimelineParameter",
+        "HideFirstPassUsingDynamicParameter", "PlayMiscEffectPackOnBegin", "PlayMiscEffectPackOnEnd",
+        "PlayMiscEffectPackAfterDelay",
+    };
 
     #region .pet (Particle System)
 
@@ -84,6 +121,8 @@ public static class VfxAssetParser
     }
 
     /// <summary>Parses a <c>.pet</c> particle system document from decoded text.</summary>
+    /// <exception cref="InvalidDataException">The text is not a .pet the client loads; among others when the emitter
+    /// count line differs from the number of emitter blocks (the client stalls for minutes loading such a file).</exception>
     public static PetDocument ParsePetText(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
@@ -91,17 +130,26 @@ public static class VfxAssetParser
         int idx = SkipBlankAndCommentLines(lines, 0);
         if (idx >= lines.Length)
         {
-            throw new InvalidDataException("Empty .pet document (missing integer version line).");
+            throw new InvalidDataException("Empty .pet document (missing emitter count line).");
         }
 
-        string versionLine = lines[idx].Trim();
-        if (!int.TryParse(versionLine, NumberStyles.Integer, CultureInfo.InvariantCulture, out int version) || version <= 0)
+        int version = 0;
+        if (lines[idx].Trim().StartsWith("version", StringComparison.OrdinalIgnoreCase))
         {
-            throw new InvalidDataException($"Invalid .pet version line '{versionLine}' (expected positive integer such as '5').");
+            version = ParseVersionLine(lines[idx], ".pet");
+            idx = SkipBlankAndCommentLines(lines, idx + 1);
+        }
+
+        string countLine = idx < lines.Length ? lines[idx].Trim() : string.Empty;
+        if (!int.TryParse(countLine, NumberStyles.None, CultureInfo.InvariantCulture, out int declaredCount))
+        {
+            throw new InvalidDataException(
+                $"Invalid .pet emitter count line '{countLine}' (expected the number of emitter blocks, such as '1').");
         }
 
         idx++;
         var emitters = new List<PetEmitterBlock>();
+        string? gpuJson = null;
 
         while (idx < lines.Length)
         {
@@ -114,6 +162,17 @@ public static class VfxAssetParser
             if (lines[idx].Trim() != "{")
             {
                 throw new InvalidDataException($"Expected '{{' to start .pet emitter block at line {idx + 1}, found '{lines[idx].Trim()}'.");
+            }
+
+            if (IsJsonBlock(lines, idx))
+            {
+                if (gpuJson is not null)
+                {
+                    throw new InvalidDataException($"Second JSON block at line {idx + 1} in .pet document.");
+                }
+
+                (gpuJson, idx) = ExtractJsonBlock(lines, idx, ".pet");
+                continue;
             }
 
             (List<string> blockLines, int nextIdx) = ExtractBraceBlock(lines, idx, ".pet");
@@ -150,7 +209,14 @@ public static class VfxAssetParser
             emitters.Add(new PetEmitterBlock(emitterType, materialPath, props));
         }
 
-        return new PetDocument(version, emitters);
+        if (declaredCount != emitters.Count)
+        {
+            throw new InvalidDataException(
+                $".pet emitter count line says {declaredCount} but the file has {emitters.Count} emitter block(s); " +
+                "the client stalls for minutes loading such a file.");
+        }
+
+        return new PetDocument(version, emitters, gpuJson);
     }
 
     /// <summary>Validates raw <c>.pet</c> bytes (UTF-16LE BOM+CRLF, version, balanced blocks, emitters, material paths).</summary>
@@ -166,9 +232,9 @@ public static class VfxAssetParser
         try
         {
             PetDocument doc = ParsePetText(text);
-            if (doc.Emitters.Count == 0)
+            if (doc.Emitters.Count == 0 && doc.GpuJson is null)
             {
-                errors.Add(".pet file contains no emitter blocks.");
+                warnings.Add(".pet file contains no emitter blocks (it draws nothing).");
             }
 
             for (int i = 0; i < doc.Emitters.Count; i++)
@@ -177,6 +243,10 @@ public static class VfxAssetParser
                 if (string.IsNullOrWhiteSpace(e.EmitterType))
                 {
                     errors.Add($".pet emitter[{i}] is missing an emitter type identifier.");
+                }
+                else if (!KnownEmitterTypes.Contains(e.EmitterType))
+                {
+                    warnings.Add($".pet emitter[{i}] type '{e.EmitterType}' is not one the game's own .pet files use.");
                 }
 
                 if (string.IsNullOrWhiteSpace(e.MaterialPath))
@@ -205,13 +275,18 @@ public static class VfxAssetParser
     public static byte[] WritePet(PetDocument doc)
     {
         ArgumentNullException.ThrowIfNull(doc);
-        if (doc.Version <= 0)
+        if (doc.Version < 0)
         {
-            throw new ArgumentOutOfRangeException(nameof(doc), "PetDocument.Version must be positive.");
+            throw new ArgumentOutOfRangeException(nameof(doc), "PetDocument.Version must be 0 (no 'version' line) or positive.");
         }
 
         var sb = new StringBuilder();
-        sb.Append(doc.Version.ToString(CultureInfo.InvariantCulture)).Append("\r\n");
+        if (doc.Version > 0)
+        {
+            sb.Append("version ").Append(doc.Version.ToString(CultureInfo.InvariantCulture)).Append("\r\n");
+        }
+
+        sb.Append(doc.Emitters.Count.ToString(CultureInfo.InvariantCulture)).Append("\r\n");
         foreach (PetEmitterBlock emitter in doc.Emitters)
         {
             sb.Append("{\r\n");
@@ -240,6 +315,7 @@ public static class VfxAssetParser
             sb.Append("}\r\n");
         }
 
+        AppendGpuJson(sb, doc.GpuJson);
         return WriteUtf16LeWithBom(sb.ToString());
     }
 
@@ -259,82 +335,118 @@ public static class VfxAssetParser
         return ParseEpkText(text);
     }
 
-    /// <summary>Parses a <c>.epk</c> effect pack document from decoded text.</summary>
+    /// <summary>Parses a <c>.epk</c> effect pack document from decoded text: statement lines (keyword, then its
+    /// arguments; a line starting with a quote continues the previous statement) and an optional <c>RenderPasses</c>
+    /// line followed by a JSON object.</summary>
     public static EpkDocument ParseEpkText(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
-        string trimmed = text.Trim();
-        if (trimmed.Length == 0)
-        {
-            throw new InvalidDataException("Empty .epk document.");
-        }
-
-        int jsonStart = trimmed.IndexOf('{');
-        if (jsonStart < 0)
-        {
-            throw new InvalidDataException("Invalid .epk document: missing JSON object body.");
-        }
-
-        string keyword = trimmed[..jsonStart].Trim();
-        if (keyword.Length == 0)
-        {
-            keyword = "RenderPasses";
-        }
-
-        string jsonPart = trimmed[jsonStart..];
+        string[] lines = SplitLines(text);
+        var statements = new List<EpkStatement>();
         var passes = new List<EpkRenderPass>();
-        try
+        string header = string.Empty;
+
+        int idx = SkipBlankAndCommentLines(lines, 0);
+        while (idx < lines.Length)
         {
-            using JsonDocument doc = JsonDocument.Parse(jsonPart);
-            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            string line = lines[idx].Trim();
+            if (line.StartsWith('"'))
             {
-                throw new InvalidDataException("Invalid .epk JSON root: expected an object.");
+                if (statements.Count == 0)
+                {
+                    throw new InvalidDataException($"Line {idx + 1} of the .epk document starts with a quote but follows no statement.");
+                }
+
+                EpkStatement previous = statements[^1];
+                statements[^1] = previous with { Arguments = $"{previous.Arguments} {line}".Trim() };
+                idx = SkipBlankAndCommentLines(lines, idx + 1);
+                continue;
             }
 
-            if (doc.RootElement.TryGetProperty("passes", out JsonElement passesEl) &&
-                passesEl.ValueKind == JsonValueKind.Array)
+            int sep = line.IndexOfAny([' ', '\t']);
+            string keyword = sep < 0 ? line : line[..sep];
+            string arguments = sep < 0 ? string.Empty : line[(sep + 1)..].Trim();
+            if (keyword == "{")
             {
-                foreach (JsonElement passEl in passesEl.EnumerateArray())
+                throw new InvalidDataException($"Line {idx + 1} of the .epk document opens a block that follows no RenderPasses line.");
+            }
+
+            if (keyword != "RenderPasses")
+            {
+                statements.Add(new EpkStatement(keyword, arguments));
+                idx = SkipBlankAndCommentLines(lines, idx + 1);
+                continue;
+            }
+
+            if (header.Length > 0)
+            {
+                throw new InvalidDataException($"Second RenderPasses block at line {idx + 1} in .epk document.");
+            }
+
+            header = keyword;
+            idx = SkipBlankAndCommentLines(lines, idx + 1);
+            if (arguments.Length > 0 || idx >= lines.Length || lines[idx].Trim() != "{")
+            {
+                throw new InvalidDataException("Invalid .epk document: RenderPasses must be followed by a JSON object on the next line.");
+            }
+
+            (string json, int nextIdx) = ExtractJsonBlock(lines, idx, ".epk");
+            passes.AddRange(ParseRenderPasses(json));
+            idx = SkipBlankAndCommentLines(lines, nextIdx);
+        }
+
+        return new EpkDocument(header, passes, statements);
+    }
+
+    private static List<EpkRenderPass> ParseRenderPasses(string json)
+    {
+        var passes = new List<EpkRenderPass>();
+        using JsonDocument doc = JsonDocument.Parse(json, GameJsonOptions);
+        if (doc.RootElement.ValueKind != JsonValueKind.Object)
+        {
+            throw new InvalidDataException("Invalid .epk JSON root: expected an object.");
+        }
+
+        if (doc.RootElement.TryGetProperty("passes", out JsonElement passesEl) &&
+            passesEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement passEl in passesEl.EnumerateArray())
+            {
+                if (passEl.ValueKind != JsonValueKind.Object)
                 {
-                    if (passEl.ValueKind != JsonValueKind.Object)
+                    continue;
+                }
+
+                bool isMain = passEl.TryGetProperty("is_main", out JsonElement im) && im.ValueKind == JsonValueKind.True;
+                string type = passEl.TryGetProperty("type", out JsonElement t) ? t.GetString() ?? string.Empty : string.Empty;
+                string filename = passEl.TryGetProperty("filename", out JsonElement f) ? f.GetString() ?? string.Empty : string.Empty;
+
+                Dictionary<string, object?>? extras = null;
+                foreach (JsonProperty prop in passEl.EnumerateObject())
+                {
+                    if (prop.Name is "is_main" or "type" or "filename")
                     {
                         continue;
                     }
 
-                    bool isMain = passEl.TryGetProperty("is_main", out JsonElement im) && im.ValueKind == JsonValueKind.True;
-                    string type = passEl.TryGetProperty("type", out JsonElement t) ? t.GetString() ?? string.Empty : string.Empty;
-                    string filename = passEl.TryGetProperty("filename", out JsonElement f) ? f.GetString() ?? string.Empty : string.Empty;
-
-                    Dictionary<string, object?>? extras = null;
-                    foreach (JsonProperty prop in passEl.EnumerateObject())
-                    {
-                        if (prop.Name is "is_main" or "type" or "filename")
-                        {
-                            continue;
-                        }
-
-                        extras ??= new Dictionary<string, object?>(StringComparer.Ordinal);
-                        extras[prop.Name] = ConvertJsonElement(prop.Value);
-                    }
-
-                    passes.Add(new EpkRenderPass(isMain, type, filename, extras));
+                    extras ??= new Dictionary<string, object?>(StringComparer.Ordinal);
+                    extras[prop.Name] = ConvertJsonElement(prop.Value);
                 }
+
+                passes.Add(new EpkRenderPass(isMain, type, filename, extras));
             }
         }
-        catch (JsonException ex)
-        {
-            throw new InvalidDataException($"Malformed JSON payload in .epk document: {ex.Message}", ex);
-        }
 
-        return new EpkDocument(keyword, passes);
+        return passes;
     }
 
-    /// <summary>Validates raw <c>.epk</c> bytes (UTF-16LE BOM+CRLF, header keyword, JSON passes, material paths).</summary>
+    /// <summary>Validates raw <c>.epk</c> bytes (UTF-16LE BOM, statements, RenderPasses JSON, referenced paths).</summary>
     public static VfxValidationResult ValidateEpk(ReadOnlySpan<byte> bytes, bool requireStrictEncoding = true)
     {
         var errors = new List<string>();
         var warnings = new List<string>();
         var materials = new List<string>();
+        var files = new List<string>();
 
         string text = DecodeVfxText(bytes, ".epk", requireStrictEncoding, out List<string> encErrors);
         errors.AddRange(encErrors);
@@ -342,9 +454,9 @@ public static class VfxAssetParser
         try
         {
             EpkDocument doc = ParseEpkText(text);
-            if (doc.Passes.Count == 0)
+            if (doc.Passes.Count == 0 && doc.Statements is not { Count: > 0 })
             {
-                errors.Add(".epk document declares zero render passes.");
+                warnings.Add(".epk document declares no statements or render passes (it shows nothing).");
             }
 
             for (int i = 0; i < doc.Passes.Count; i++)
@@ -357,11 +469,29 @@ public static class VfxAssetParser
 
                 if (string.IsNullOrWhiteSpace(pass.Filename))
                 {
-                    errors.Add($".epk pass[{i}] is missing required 'filename'.");
+                    // The game ships a main "Append" pass with an empty filename (varashta/epk/ethereal_look.epk).
+                    warnings.Add($".epk pass[{i}] has no 'filename' material.");
                 }
                 else
                 {
                     materials.Add(pass.Filename);
+                }
+            }
+
+            foreach (EpkStatement statement in doc.Statements ?? [])
+            {
+                if (!KnownEpkKeywords.Contains(statement.Keyword))
+                {
+                    warnings.Add($".epk statement '{statement.Keyword}' is not one the game's own .epk files use.");
+                }
+
+                // Quoted arguments holding a '/' are file paths (.ao, .pet, .trl, .fmt); the others are bone names.
+                foreach (string quoted in QuotedTokens(statement.Arguments))
+                {
+                    if (quoted.Contains('/'))
+                    {
+                        files.Add(quoted);
+                    }
                 }
             }
         }
@@ -370,39 +500,56 @@ public static class VfxAssetParser
             errors.Add(ex.Message);
         }
 
-        return new VfxValidationResult(errors.Count == 0, "epk", errors, warnings, materials);
+        return new VfxValidationResult(errors.Count == 0, "epk", errors, warnings, materials, files);
     }
 
-    /// <summary>Serializes an <see cref="EpkDocument"/> as strict PoE 3.29 UTF-16LE BOM + CRLF bytes.</summary>
+    /// <summary>Serializes an <see cref="EpkDocument"/> as strict PoE 3.29 UTF-16LE BOM + CRLF bytes: the
+    /// <c>RenderPasses</c> block (when there are passes or no statements), then the statement lines.</summary>
     public static byte[] WriteEpk(EpkDocument doc)
     {
         ArgumentNullException.ThrowIfNull(doc);
-        string header = string.IsNullOrWhiteSpace(doc.HeaderKeyword) ? "RenderPasses" : doc.HeaderKeyword.Trim();
-
-        var passObjs = new List<Dictionary<string, object?>>(doc.Passes.Count);
-        foreach (EpkRenderPass p in doc.Passes)
+        var sb = new StringBuilder();
+        IReadOnlyList<EpkStatement> statements = doc.Statements ?? [];
+        if (doc.Passes.Count > 0 || statements.Count == 0)
         {
-            var dict = new Dictionary<string, object?>(StringComparer.Ordinal)
+            string header = string.IsNullOrWhiteSpace(doc.HeaderKeyword) ? "RenderPasses" : doc.HeaderKeyword.Trim();
+            var passObjs = new List<Dictionary<string, object?>>(doc.Passes.Count);
+            foreach (EpkRenderPass p in doc.Passes)
             {
-                ["is_main"] = p.IsMain,
-                ["type"] = p.Type,
-                ["filename"] = p.Filename,
-            };
-            if (p.ExtraFields is not null)
-            {
-                foreach (var (k, v) in p.ExtraFields)
+                var dict = new Dictionary<string, object?>(StringComparer.Ordinal)
                 {
-                    dict[k] = v;
+                    ["is_main"] = p.IsMain,
+                    ["type"] = p.Type,
+                    ["filename"] = p.Filename,
+                };
+                if (p.ExtraFields is not null)
+                {
+                    foreach (var (k, v) in p.ExtraFields)
+                    {
+                        dict[k] = v;
+                    }
                 }
+
+                passObjs.Add(dict);
             }
 
-            passObjs.Add(dict);
+            var rootObj = new Dictionary<string, object?> { ["passes"] = passObjs };
+            string json = NormalizeCrlf(JsonSerializer.Serialize(rootObj, IndentedJsonOptions));
+            sb.Append(header).Append("\r\n").Append(json).Append("\r\n");
         }
 
-        var rootObj = new Dictionary<string, object?> { ["passes"] = passObjs };
-        string json = JsonSerializer.Serialize(rootObj, IndentedJsonOptions);
-        json = NormalizeCrlf(json);
-        return WriteUtf16LeWithBom($"{header}\r\n{json}\r\n");
+        foreach (EpkStatement statement in statements)
+        {
+            sb.Append(statement.Keyword);
+            if (!string.IsNullOrWhiteSpace(statement.Arguments))
+            {
+                sb.Append(' ').Append(statement.Arguments.Trim());
+            }
+
+            sb.Append("\r\n");
+        }
+
+        return WriteUtf16LeWithBom(sb.ToString());
     }
 
     #endregion
@@ -445,16 +592,12 @@ public static class VfxAssetParser
 
         if (idx < lines.Length && lines[idx].Trim().StartsWith("version", StringComparison.OrdinalIgnoreCase))
         {
-            string[] parts = lines[idx].Trim().Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length < 2 || !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out version) || version <= 0)
-            {
-                throw new InvalidDataException($"Invalid .trl version header '{lines[idx].Trim()}'.");
-            }
-
+            version = ParseVersionLine(lines[idx], ".trl");
             idx++;
         }
 
         var trails = new List<TrlTrailBlock>();
+        string? gpuJson = null;
         while (idx < lines.Length)
         {
             idx = SkipBlankAndCommentLines(lines, idx);
@@ -466,6 +609,17 @@ public static class VfxAssetParser
             if (lines[idx].Trim() != "{")
             {
                 throw new InvalidDataException($"Expected '{{' to start .trl block at line {idx + 1}, found '{lines[idx].Trim()}'.");
+            }
+
+            if (IsJsonBlock(lines, idx))
+            {
+                if (gpuJson is not null)
+                {
+                    throw new InvalidDataException($"Second JSON block at line {idx + 1} in .trl document.");
+                }
+
+                (gpuJson, idx) = ExtractJsonBlock(lines, idx, ".trl");
+                continue;
             }
 
             (List<string> blockLines, int nextIdx) = ExtractBraceBlock(lines, idx, ".trl");
@@ -501,7 +655,7 @@ public static class VfxAssetParser
                 $".trl declared trail count ({declaredCount.Value}) does not match parsed block count ({trails.Count}).");
         }
 
-        return new TrlDocument(version, trails);
+        return new TrlDocument(version, trails, gpuJson);
     }
 
     /// <summary>Validates raw <c>.trl</c> bytes (UTF-16LE BOM+CRLF, count/version header, balanced blocks, material paths).</summary>
@@ -517,9 +671,9 @@ public static class VfxAssetParser
         try
         {
             TrlDocument doc = ParseTrlText(text);
-            if (doc.Trails.Count == 0)
+            if (doc.Trails.Count == 0 && doc.GpuJson is null)
             {
-                errors.Add(".trl file contains zero trail blocks.");
+                warnings.Add(".trl file contains zero trail blocks (it draws nothing).");
             }
 
             for (int i = 0; i < doc.Trails.Count; i++)
@@ -579,6 +733,7 @@ public static class VfxAssetParser
             sb.Append("}\r\n");
         }
 
+        AppendGpuJson(sb, doc.GpuJson);
         return WriteUtf16LeWithBom(sb.ToString());
     }
 
@@ -631,25 +786,115 @@ public static class VfxAssetParser
             decoded = Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF');
         }
 
-        if (requireStrictEncoding && HasBareLf(decoded))
-        {
-            encodingErrors.Add($"{ext} contains bare LF line endings; PoE 3.29 requires CRLF (\\r\\n).");
-        }
-
         return decoded;
     }
 
-    private static bool HasBareLf(string text)
+    private static int ParseVersionLine(string line, string ext)
     {
-        for (int i = 0; i < text.Length; i++)
+        string[] parts = line.Trim().Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != 2 || !parts[0].Equals("version", StringComparison.OrdinalIgnoreCase) ||
+            !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out int version) || version <= 0)
         {
-            if (text[i] == '\n' && (i == 0 || text[i - 1] != '\r'))
-            {
-                return true;
-            }
+            throw new InvalidDataException($"Invalid {ext} version header '{line.Trim()}'.");
         }
 
-        return false;
+        return version;
+    }
+
+    // The game appends a JSON object ({"gpu_emitters": [...]}) to many .pet and .trl files; its first line is a key.
+    private static bool IsJsonBlock(string[] lines, int openLineIndex)
+    {
+        int next = SkipBlankAndCommentLines(lines, openLineIndex + 1);
+        return next < lines.Length && lines[next].TrimStart().StartsWith('"');
+    }
+
+    // Reads the JSON object that starts on lines[openLineIndex] ("{") by counting braces outside strings, and checks
+    // that it parses. Returns the object's text (lines joined with LF) and the index of the line after it.
+    private static (string Json, int NextIndex) ExtractJsonBlock(string[] lines, int openLineIndex, string ext)
+    {
+        var sb = new StringBuilder();
+        int depth = 0;
+        bool inString = false;
+        for (int i = openLineIndex; i < lines.Length; i++)
+        {
+            string line = lines[i];
+            for (int c = 0; c < line.Length; c++)
+            {
+                char ch = line[c];
+                if (inString)
+                {
+                    if (ch == '\\')
+                    {
+                        c++;
+                    }
+                    else if (ch == '"')
+                    {
+                        inString = false;
+                    }
+                }
+                else if (ch == '"')
+                {
+                    inString = true;
+                }
+                else if (ch == '{')
+                {
+                    depth++;
+                }
+                else if (ch == '}' && --depth == 0)
+                {
+                    if (line[(c + 1)..].Trim().Length > 0)
+                    {
+                        throw new InvalidDataException($"Text after the JSON block on line {i + 1} in {ext} document.");
+                    }
+
+                    string json = sb.Append(line, 0, c + 1).ToString();
+                    try
+                    {
+                        using JsonDocument _ = JsonDocument.Parse(json, GameJsonOptions);
+                    }
+                    catch (JsonException ex)
+                    {
+                        throw new InvalidDataException($"Malformed JSON block at line {openLineIndex + 1} in {ext} document: {ex.Message}", ex);
+                    }
+
+                    return (json, i + 1);
+                }
+            }
+
+            sb.Append(line).Append('\n');
+        }
+
+        throw new InvalidDataException($"Unclosed JSON block starting at line {openLineIndex + 1} in {ext} document.");
+    }
+
+    private static void AppendGpuJson(StringBuilder sb, string? gpuJson)
+    {
+        if (!string.IsNullOrWhiteSpace(gpuJson))
+        {
+            sb.Append(NormalizeCrlf(gpuJson.Trim())).Append("\r\n");
+        }
+    }
+
+    private static IEnumerable<string> QuotedTokens(string arguments)
+    {
+        int start = -1;
+        for (int i = 0; i < arguments.Length; i++)
+        {
+            if (arguments[i] != '"')
+            {
+                continue;
+            }
+
+            if (start < 0)
+            {
+                start = i + 1;
+            }
+            else
+            {
+                yield return arguments[start..i];
+                start = -1;
+            }
+        }
     }
 
     private static string[] SplitLines(string text) =>

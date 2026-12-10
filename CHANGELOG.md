@@ -4,6 +4,18 @@ All notable changes to **LECE (LocalExile Client Extender)** are documented in t
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **VFX parser (`VfxAssetParser`) now reads the game's own `.pet`/`.trl`/`.epk` files.** It rejected most of them before: a `.pet` `version N` line, bare LF line endings, the trailing `{"gpu_emitters": [...]}` JSON block of `.pet`/`.trl` files, and `.epk` files made only of statement lines (`AttachedObject ...`, `ParticleEffect ...`) without a `RenderPasses` JSON. Checked against all 4000 `.pet`, 6440 `.trl` and 9567 `.epk` files of the 3.29.3d client: every one now validates.
+- **A `.pet` whose emitter count line differs from its emitter blocks is now an error.** The parser read the count line as the version and never compared it with the blocks; the client stalls for minutes loading such a file. `WritePet` now writes `PetDocument.Version` as an optional `version N` line (0 = none) and the count from `Emitters` (it used to write `Version` as the count line).
+
+### Added
+- `PetDocument.GpuJson` / `TrlDocument.GpuJson` (the trailing JSON block, kept and written back), `EpkDocument.Statements` (`EpkStatement(Keyword, Arguments)`), and `VfxValidationResult.ReferencedFiles` (quoted paths in `.epk` statements, printed by `nativemods inspect`).
+
+### Changed
+- VFX validation reports these as warnings instead of errors: a `.trl` with no trail blocks, an empty `.epk`, an `.epk` render pass with an empty `filename` (the game ships all three). Unknown emitter types and `.epk` statement keywords are new warnings.
+
 ## [1.6.11] - 2026-12-08
 
 ### Added

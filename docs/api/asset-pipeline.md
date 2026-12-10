@@ -3,7 +3,7 @@
 
 # AssetPipeline API Reference
 
-> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `115`
+> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `116`
 >
 > Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`).
 
@@ -122,12 +122,13 @@
 | [`TextAssetPatcher`](#textassetpatcher) | `class` | `LocalExile.Client.AssetPipeline.Text` | Structural anchor-based text patcher for Path of Exile 3.29 `.ui`, `.ot`, and `.ao` assets. Enforces exact 12 BOM+CRLF vs 3+1 No-BOM+CRLF output encoding rules and verifies block structural balance. |
 | [`VfxValidationResult`](#vfxvalidationresult) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Validation report for a Path of Exile 3.29 VFX asset (`.pet`, `.epk`, or `.trl`). |
 | [`PetEmitterBlock`](#petemitterblock) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents one emitter block inside a Path of Exile 3.29 `.pet` particle system file. |
-| [`PetDocument`](#petdocument) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents a parsed Path of Exile 3.29 `.pet` particle system definition. |
+| [`PetDocument`](#petdocument) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents a parsed Path of Exile 3.29 `.pet` particle system definition: an optional `version N` line (`Version`, 0 when the file has none), the emitter count line, the emitter blocks, and an optional trailing JSON block (`{"gpu_emitters": [...]}`) kept verbatim in `GpuJson`. |
 | [`EpkRenderPass`](#epkrenderpass) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents a single render pass inside a Path of Exile 3.29 `.epk` effect pack JSON payload. |
-| [`EpkDocument`](#epkdocument) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents a parsed Path of Exile 3.29 `.epk` effect pack definition. |
+| [`EpkStatement`](#epkstatement) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents one statement line of a Path of Exile 3.29 `.epk` effect pack, such as `AttachedObject "<root>" "Metadata/.../x.ao"` or `ParticleEffect "grp_*" "Metadata/.../x.pet"`. `Arguments` is the rest of the line as written (quotes kept). |
+| [`EpkDocument`](#epkdocument) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents a parsed Path of Exile 3.29 `.epk` effect pack definition: statement lines and an optional `RenderPasses` JSON block. |
 | [`TrlTrailBlock`](#trltrailblock) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents one trail block inside a Path of Exile 3.29 `.trl` ribbon/trail definition. |
-| [`TrlDocument`](#trldocument) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents a parsed Path of Exile 3.29 `.trl` trail effect definition. |
-| [`VfxAssetParser`](#vfxassetparser) | `class` | `LocalExile.Client.AssetPipeline.Vfx` | Pure-C# parser, validator, and UTF-16LE BOM+CRLF writer for Path of Exile 3.29.3d VFX assets: `.pet` (particle emitters), `.epk` (effect pack render passes), and `.trl` (ribbon trails). All three formats belong to PoE 3.29's strict UTF-16LE BOM (`FF FE`) + CRLF text family. |
+| [`TrlDocument`](#trldocument) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents a parsed Path of Exile 3.29 `.trl` trail effect definition, with the optional trailing JSON block (`{"gpu_emitters": [...]}`) kept verbatim in `GpuJson`. |
+| [`VfxAssetParser`](#vfxassetparser) | `class` | `LocalExile.Client.AssetPipeline.Vfx` | Pure-C# parser, validator, and UTF-16LE BOM+CRLF writer for Path of Exile 3.29.3d VFX assets: `.pet` (particle emitters), `.epk` (effect packs), and `.trl` (ribbon trails). The game's files are UTF-16LE with a BOM (`FF FE`). The writer uses CRLF; the reader also accepts bare LF, which the game's own files use in their JSON blocks and sometimes throughout. |
 
 ## Namespace `LocalExile.Client.AssetPipeline`
 
@@ -3029,7 +3030,7 @@ public static class TextAssetPatcher
 Validation report for a Path of Exile 3.29 VFX asset (`.pet`, `.epk`, or `.trl`).
 
 ```csharp
-public sealed record VfxValidationResult(bool IsValid, string Format, IReadOnlyList<string> Errors, IReadOnlyList<string> Warnings, IReadOnlyList<string> ReferencedMaterials)
+public sealed record VfxValidationResult(bool IsValid, string Format, IReadOnlyList<string> Errors, IReadOnlyList<string> Warnings, IReadOnlyList<string> ReferencedMaterials, IReadOnlyList<string>? ReferencedFiles = null)
 ```
 
 **Parameters / Properties:**
@@ -3041,6 +3042,7 @@ public sealed record VfxValidationResult(bool IsValid, string Format, IReadOnlyL
 | `IReadOnlyList<string> Errors` | — |
 | `IReadOnlyList<string> Warnings` | — |
 | `IReadOnlyList<string> ReferencedMaterials` | — |
+| `IReadOnlyList<string>? ReferencedFiles = null` | — |
 
 ---
 
@@ -3068,10 +3070,10 @@ public sealed record PetEmitterBlock(string EmitterType, string MaterialPath, IR
 
 **Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/VfxAssetParser.cs`
 
-Represents a parsed Path of Exile 3.29 `.pet` particle system definition.
+Represents a parsed Path of Exile 3.29 `.pet` particle system definition: an optional `version N` line (`Version`, 0 when the file has none), the emitter count line, the emitter blocks, and an optional trailing JSON block (`{"gpu_emitters": [...]}`) kept verbatim in `GpuJson`.
 
 ```csharp
-public sealed record PetDocument(int Version, IReadOnlyList<PetEmitterBlock> Emitters)
+public sealed record PetDocument(int Version, IReadOnlyList<PetEmitterBlock> Emitters, string? GpuJson = null)
 ```
 
 **Parameters / Properties:**
@@ -3080,6 +3082,7 @@ public sealed record PetDocument(int Version, IReadOnlyList<PetEmitterBlock> Emi
 |---|---|
 | `int Version` | — |
 | `IReadOnlyList<PetEmitterBlock> Emitters` | — |
+| `string? GpuJson = null` | — |
 
 ---
 
@@ -3104,14 +3107,33 @@ public sealed record EpkRenderPass(bool IsMain, string Type, string Filename, IR
 
 ---
 
+### `EpkStatement`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/VfxAssetParser.cs`
+
+Represents one statement line of a Path of Exile 3.29 `.epk` effect pack, such as `AttachedObject "<root>" "Metadata/.../x.ao"` or `ParticleEffect "grp_*" "Metadata/.../x.pet"`. `Arguments` is the rest of the line as written (quotes kept).
+
+```csharp
+public sealed record EpkStatement(string Keyword, string Arguments)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Keyword` | — |
+| `string Arguments` | — |
+
+---
+
 ### `EpkDocument`
 
 **Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/VfxAssetParser.cs`
 
-Represents a parsed Path of Exile 3.29 `.epk` effect pack definition.
+Represents a parsed Path of Exile 3.29 `.epk` effect pack definition: statement lines and an optional `RenderPasses` JSON block.
 
 ```csharp
-public sealed record EpkDocument(string HeaderKeyword, IReadOnlyList<EpkRenderPass> Passes)
+public sealed record EpkDocument(string HeaderKeyword, IReadOnlyList<EpkRenderPass> Passes, IReadOnlyList<EpkStatement>? Statements = null)
 ```
 
 **Parameters / Properties:**
@@ -3120,6 +3142,7 @@ public sealed record EpkDocument(string HeaderKeyword, IReadOnlyList<EpkRenderPa
 |---|---|
 | `string HeaderKeyword` | — |
 | `IReadOnlyList<EpkRenderPass> Passes` | — |
+| `IReadOnlyList<EpkStatement>? Statements = null` | — |
 
 ---
 
@@ -3146,10 +3169,10 @@ public sealed record TrlTrailBlock(string MaterialPath, IReadOnlyList<KeyValuePa
 
 **Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/VfxAssetParser.cs`
 
-Represents a parsed Path of Exile 3.29 `.trl` trail effect definition.
+Represents a parsed Path of Exile 3.29 `.trl` trail effect definition, with the optional trailing JSON block (`{"gpu_emitters": [...]}`) kept verbatim in `GpuJson`.
 
 ```csharp
-public sealed record TrlDocument(int Version, IReadOnlyList<TrlTrailBlock> Trails)
+public sealed record TrlDocument(int Version, IReadOnlyList<TrlTrailBlock> Trails, string? GpuJson = null)
 ```
 
 **Parameters / Properties:**
@@ -3158,6 +3181,7 @@ public sealed record TrlDocument(int Version, IReadOnlyList<TrlTrailBlock> Trail
 |---|---|
 | `int Version` | — |
 | `IReadOnlyList<TrlTrailBlock> Trails` | — |
+| `string? GpuJson = null` | — |
 
 ---
 
@@ -3165,7 +3189,7 @@ public sealed record TrlDocument(int Version, IReadOnlyList<TrlTrailBlock> Trail
 
 **Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/VfxAssetParser.cs`
 
-Pure-C# parser, validator, and UTF-16LE BOM+CRLF writer for Path of Exile 3.29.3d VFX assets: `.pet` (particle emitters), `.epk` (effect pack render passes), and `.trl` (ribbon trails). All three formats belong to PoE 3.29's strict UTF-16LE BOM (`FF FE`) + CRLF text family.
+Pure-C# parser, validator, and UTF-16LE BOM+CRLF writer for Path of Exile 3.29.3d VFX assets: `.pet` (particle emitters), `.epk` (effect packs), and `.trl` (ribbon trails). The game's files are UTF-16LE with a BOM (`FF FE`). The writer uses CRLF; the reader also accepts bare LF, which the game's own files use in their JSON blocks and sometimes throughout.
 
 ```csharp
 public static class VfxAssetParser
@@ -3180,9 +3204,9 @@ public static class VfxAssetParser
 | `public static VfxValidationResult ValidatePet(ReadOnlySpan<byte> bytes, bool requireStrictEncoding = true)` | Validates raw `.pet` bytes (UTF-16LE BOM+CRLF, version, balanced blocks, emitters, material paths). |
 | `public static byte[] WritePet(PetDocument doc)` | Serializes a `PetDocument` as strict PoE 3.29 UTF-16LE BOM + CRLF bytes. |
 | `public static EpkDocument ParseEpk(ReadOnlySpan<byte> bytes, bool requireStrictEncoding = true)` | Parses a `.epk` effect pack file from raw bytes. |
-| `public static EpkDocument ParseEpkText(string text)` | Parses a `.epk` effect pack document from decoded text. |
-| `public static VfxValidationResult ValidateEpk(ReadOnlySpan<byte> bytes, bool requireStrictEncoding = true)` | Validates raw `.epk` bytes (UTF-16LE BOM+CRLF, header keyword, JSON passes, material paths). |
-| `public static byte[] WriteEpk(EpkDocument doc)` | Serializes an `EpkDocument` as strict PoE 3.29 UTF-16LE BOM + CRLF bytes. |
+| `public static EpkDocument ParseEpkText(string text)` | Parses a `.epk` effect pack document from decoded text: statement lines (keyword, then its arguments; a line starting with a quote continues the previous statement) and an optional `RenderPasses` line followed by a JSON object. |
+| `public static VfxValidationResult ValidateEpk(ReadOnlySpan<byte> bytes, bool requireStrictEncoding = true)` | Validates raw `.epk` bytes (UTF-16LE BOM, statements, RenderPasses JSON, referenced paths). |
+| `public static byte[] WriteEpk(EpkDocument doc)` | Serializes an `EpkDocument` as strict PoE 3.29 UTF-16LE BOM + CRLF bytes: the `RenderPasses` block (when there are passes or no statements), then the statement lines. |
 | `public static TrlDocument ParseTrl(ReadOnlySpan<byte> bytes, bool requireStrictEncoding = true)` | Parses a `.trl` trail effect file from raw bytes. |
 | `public static TrlDocument ParseTrlText(string text)` | Parses a `.trl` trail effect document from decoded text. |
 | `public static VfxValidationResult ValidateTrl(ReadOnlySpan<byte> bytes, bool requireStrictEncoding = true)` | Validates raw `.trl` bytes (UTF-16LE BOM+CRLF, count/version header, balanced blocks, material paths). |
