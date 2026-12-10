@@ -3,6 +3,7 @@
 // spawns it. The row index and HASH16 come from the merged cache's content-row-map.json (written when the client merges
 // its mods), so the server sends the row the client's table has. The rest of the variety (life, speed, skills, animation
 // timing) is the stock Drowned Bite zombie it re-skins.
+using System;
 using System.IO;
 using GameServer.Core;
 
@@ -15,7 +16,7 @@ public sealed class CheckerCorpse : IMod
     {
         ContentRowMap? map;
         try { map = ContentRowMap.Load(); }
-        catch (InvalidDataException e)
+        catch (Exception e) when (e is InvalidDataException or IOException or UnauthorizedAccessException)
         {
             mod.Log($"cannot read {ContentRowMap.DefaultPath}: {e.Message}");
             return;

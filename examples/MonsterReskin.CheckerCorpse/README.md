@@ -34,8 +34,8 @@ dotnet run --project src/LocalExile.Client.Cli -- merge --stock /path/to/LocalEx
   --out /path/to/LocalExile/Client/Mods/.merged-cache examples/MonsterReskin.CheckerCorpse
 ```
 
-Copy `mod.json` and `client/` to `Client/Mods/checker-corpse/` (Waypoint does this and the merge when it installs the
-mod). The merge writes the new `MonsterVarieties.datc64` and `content-row-map.json`; the new row is the stock row count
+Copy `mod.json` and `client/` to `Client/Mods/checker-corpse/` (Waypoint instead installs the payload into
+`Client/Mods/checker-corpse/files/` and runs the merge). The merge writes the new `MonsterVarieties.datc64` and `content-row-map.json`; the new row is the stock row count
 (10691 on 3.29.3d with no other mod appending to the table).
 
 ## The server half
@@ -57,5 +57,5 @@ Needs a server with `MonsterCatalog.Variety.TimingFrom` and `ContentRowMap`.
 - The rig, animations, sounds and effects are the stock monster's: this re-skins, it does not add a skeleton.
 - Another mod that appends to `MonsterVarieties` can move the row. The server half reads the row map when it loads, so
   reload it (save its file or restart the server) after every client re-merge.
-- Change the texture or mesh by replacing files under `client/`; the merged cache only needs rebuilding when
-  the patch changes.
+- Change the texture or mesh by replacing files under `client/` and reinstalling the mod (or re-copying `client/`); the
+  merged cache only needs rebuilding when the patch changes.
