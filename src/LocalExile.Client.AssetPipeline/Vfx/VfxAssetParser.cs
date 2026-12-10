@@ -302,6 +302,9 @@ public static class VfxAssetParser
     }
 
     /// <summary>Serializes a <see cref="PetDocument"/> as strict PoE 3.29 UTF-16LE BOM + CRLF bytes.</summary>
+    /// <exception cref="ArgumentException">An emitter type the game's files never use, or a field that would not read
+    /// back the same way (a key with whitespace or <c>=</c>, a quoted or <c>//</c> key, unbalanced <c>{</c>/<c>}</c>
+    /// lines, a line break, a value starting with <c>=</c>, a quote in a material path, a bad <c>GpuJson</c>).</exception>
     public static byte[] WritePet(PetDocument doc)
     {
         ArgumentNullException.ThrowIfNull(doc);
@@ -568,6 +571,9 @@ public static class VfxAssetParser
     /// <summary>Serializes an <see cref="EpkDocument"/> as strict PoE 3.29 UTF-16LE BOM + CRLF bytes: the
     /// <c>RenderPasses</c> block (when <see cref="EpkDocument.HeaderKeyword"/> is set or there are passes; the game's
     /// files always have it first), then the statement lines. An empty document is written as an empty file.</summary>
+    /// <exception cref="ArgumentException">An unknown statement keyword, a line break or unclosed quote in a statement,
+    /// a <see cref="EpkDocument.HeaderKeyword"/> other than <c>RenderPasses</c>, a pass without a type or with a null
+    /// filename, or <c>ExtraFields</c> named <c>is_main</c>, <c>type</c> or <c>filename</c>.</exception>
     public static byte[] WriteEpk(EpkDocument doc)
     {
         ArgumentNullException.ThrowIfNull(doc);
@@ -598,6 +604,11 @@ public static class VfxAssetParser
             var passObjs = new List<Dictionary<string, object?>>(doc.Passes.Count);
             foreach (EpkRenderPass p in doc.Passes)
             {
+                if (string.IsNullOrWhiteSpace(p.Type) || p.Filename is null)
+                {
+                    throw new ArgumentException("EpkRenderPass needs a Type and a non-null Filename (empty is allowed).", nameof(doc));
+                }
+
                 var dict = new Dictionary<string, object?>(StringComparer.Ordinal)
                 {
                     ["is_main"] = p.IsMain,
@@ -789,6 +800,8 @@ public static class VfxAssetParser
     }
 
     /// <summary>Serializes a <see cref="TrlDocument"/> as strict PoE 3.29 UTF-16LE BOM + CRLF bytes.</summary>
+    /// <exception cref="ArgumentException">A field that would not read back the same way (as for
+    /// <see cref="WritePet"/>, plus a <c>material</c> property key: set the material path instead).</exception>
     public static byte[] WriteTrl(TrlDocument doc)
     {
         ArgumentNullException.ThrowIfNull(doc);
@@ -1020,7 +1033,7 @@ public static class VfxAssetParser
 
     private static void RequireProperties(IReadOnlyList<KeyValuePair<string, string>> properties, string field, bool rejectMaterialKey, string paramName = "doc")
     {
-        // Keys may be "{" and "}": the parser keeps nested block lines (curves) as properties, so they must balance.
+        // A "{" or "}" line (key with no value) is a nested block line (curves) to the parser, so those must balance.
         int depth = 0;
         foreach (var (key, value) in properties)
         {
@@ -1040,7 +1053,8 @@ public static class VfxAssetParser
                 throw new ArgumentException($"{field} key 'material' is read back as MaterialPath; set MaterialPath instead.", paramName);
             }
 
-            depth += key == "{" ? 1 : key == "}" ? -1 : 0;
+            bool braceLine = string.IsNullOrWhiteSpace(value);
+            depth += !braceLine ? 0 : key == "{" ? 1 : key == "}" ? -1 : 0;
             if (depth < 0)
             {
                 throw new ArgumentException($"{field} has a '}}' key without a matching '{{' key.", paramName);
