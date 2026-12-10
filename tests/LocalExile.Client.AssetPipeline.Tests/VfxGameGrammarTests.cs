@@ -213,6 +213,7 @@ public sealed class VfxGameGrammarTests
     [InlineData("}", "", "{", "")]
     [InlineData("{", "", "}", "x")]
     [InlineData("{", "x", "}", "")]
+    [InlineData("{", " ", "}", "x")]
     public void WritersRejectNestedBlockLinesThatDoNotBalance(string k1, string v1, string k2, string v2)
     {
         var pet = new PetDocument(3, [new PetEmitterBlock("PointEmitter", "a/b.mat", [new(k1, v1), new(k2, v2)])]);
@@ -226,10 +227,16 @@ public sealed class VfxGameGrammarTests
     public void ABraceKeyWithAValueIsAnOrdinaryProperty()
     {
         var doc = new PetDocument(3, [new PetEmitterBlock("PointEmitter", "a/b.mat", [new("{", "x")])]);
+        var trl = new TrlDocument(2, [new TrlTrailBlock("a/t.mat", [new("{", "x")])]);
+        var blank = new PetDocument(3, [new PetEmitterBlock("PointEmitter", "a/b.mat", [new("{", " "), new("0", "1"), new("}", "")])]);
 
         PetDocument again = VfxAssetParser.ParsePet(VfxAssetParser.WritePet(doc));
+        TrlDocument trlAgain = VfxAssetParser.ParseTrl(VfxAssetParser.WriteTrl(trl));
+        PetDocument blankAgain = VfxAssetParser.ParsePet(VfxAssetParser.WritePet(blank));
 
         Assert.Equal(doc.Emitters[0].Properties, again.Emitters[0].Properties);
+        Assert.Equal(trl.Trails[0].Properties, trlAgain.Trails[0].Properties);
+        Assert.Equal([new("{", ""), new("0", "1"), new("}", "")], blankAgain.Emitters[0].Properties);
     }
 
     [Fact]
@@ -472,7 +479,7 @@ public sealed class VfxGameGrammarTests
     {
         var pass = new EpkRenderPass(true, type, filename!);
 
-        Assert.Throws<ArgumentException>(() => VfxAssetParser.WriteEpk(new EpkDocument("RenderPasses", [pass])));
+        Assert.Equal("doc", Assert.Throws<ArgumentException>(() => VfxAssetParser.WriteEpk(new EpkDocument("RenderPasses", [pass]))).ParamName);
     }
 
     [Fact]
