@@ -35,8 +35,8 @@ dotnet run --project src/LocalExile.Client.Cli -- merge --stock /path/to/LocalEx
 ```
 
 Copy `mod.json` and `client/` to `Client/Mods/checker-corpse/` (Waypoint instead installs the payload into
-`Client/Mods/checker-corpse/files/` and runs the merge). The merge writes the new `MonsterVarieties.datc64` and `content-row-map.json`; the new row is the stock row count
-(10691 on 3.29.3d with no other mod appending to the table).
+`Client/Mods/checker-corpse/files/` and runs the merge). The merge writes the new `MonsterVarieties.datc64` and
+`content-row-map.json`; the new row is the stock row count (10691 on 3.29.3d with no other mod appending to the table).
 
 ## The server half
 

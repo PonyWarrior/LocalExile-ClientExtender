@@ -36,14 +36,22 @@ public sealed class CheckerCorpse : IMod
             mod.Log($"the stock variety {StockId} is missing from the server's catalog");
             return;
         }
-        MonsterCatalog.RegisterOverlay(mod.Manifest.Id, stock with
+        try
         {
-            Row = row.RowIndex,
-            Id = Id,
-            Name = "Checker Corpse",
-            Hash16 = hash16,
-            TimingFrom = stock.Id,
-        });
+            MonsterCatalog.RegisterOverlay(mod.Manifest.Id, stock with
+            {
+                Row = row.RowIndex,
+                Id = Id,
+                Name = "Checker Corpse",
+                Hash16 = hash16,
+                TimingFrom = stock.Id,
+            });
+        }
+        catch (ArgumentException e) // another mod made the stock zombie a re-skin itself
+        {
+            mod.Log($"cannot register {Id}: {e.Message}");
+            return;
+        }
         mod.Log($"registered {Id} as MonsterVarieties row {row.RowIndex}");
     }
 }
