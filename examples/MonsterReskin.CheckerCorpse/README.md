@@ -21,6 +21,36 @@ Skins add up through `.ao` inheritance: a child that only says `skin = "new.sm"`
 one. The game's own variants do it this way: they name the parent's skin in `remove_skin` and then add their own.
 Changing only some materials of a skin works too: `<ShapeName> = "<material>.mat:0"` inside `SkinMesh`.
 
+## Adding a sound
+
+A child `.ao` can also add sounds to the stock clips. A `SoundEvents` block inside `client { }` adds its events to
+the ones the stock `.ao` already has, so the stock sounds keep playing too:
+
+```
+	SoundEvents
+	{
+		animations = '[
+			{
+				"name": "death",
+				"events": [
+					{ "type": "SoundEventType", "time": 0.05, "bone_name": "jnt_head",
+					  "filename": "Audio/Sound Effects/MonsterSounds/AbyssTwo/Fodders/Palewalkers/Vocals/Aggro" }
+				]
+			}
+		]'
+	}
+```
+
+- `name` is a clip of the stock rig. The stock `.ao` and `.act` list them: for this zombie they include `attack`,
+  `death`, `flinch` and `walk`.
+- `time` is in seconds from the start of the clip, and `bone_name` is the rig bone the sound plays at.
+- `filename` must be a sound the game already has, so copy it from a stock `.ao`. The game's sound effects live in its
+  FMOD banks (`FMOD/Desktop/*.bank`), not in loose files. A new name is silent: the client's FMOD lookup fails
+  (`ERR_EVENT_NOTFOUND`) and the clip plays without it. This is also true for a name ending in `.ogg` when the mod
+  ships that `.ogg`: the file is never read.
+- The block is JSON inside a string. A JSON error brings up a client exception window when the monster
+  loads, for example `"Metadata/Monsters/Mods/checker-corpse/CheckerCorpse@1": Missing a name for object member.`
+
 ## Build and install
 
 ```bash
@@ -54,7 +84,8 @@ Needs a server with `MonsterCatalog.Variety.TimingFrom` and `ContentRowMap`.
 
 ## Limits
 
-- The rig, animations, sounds and effects are the stock monster's: this re-skins, it does not add a skeleton.
+- The rig, animations and effects are the stock monster's: this re-skins, it does not add a skeleton. A mod can add
+  sounds that the game already has (see "Adding a sound"), but not new ones.
 - Another mod that appends to `MonsterVarieties` can move the row. The server half reads the row map when it loads, so
   reload it (save its file or restart the server) after every client re-merge.
 - Change the texture or mesh by replacing files under `client/` and reinstalling the mod (or re-copying `client/`); the
