@@ -51,11 +51,12 @@ one; to try it, add this after `SkinMesh` inside `client { }`:
   up as an FMOD event. Stock events also set `volume`, `priority` and `min_pitch`/`max_pitch`; those can be copied along
   with the name.
 - To find names, list the monster `.ao` files with `dotnet run --project src/LocalExile.Client.Cli -- inspect bundles2
-  <Client> --prefix Metadata/Monsters/`. The CLI lists files but does not extract them; read one with
+  <Client> --prefix Metadata/Monsters/ --limit 100000` and pick the `.ao` paths (the list stops at 50 without
+  `--limit`). The CLI lists files but does not extract them; read one with
   `GameArchiveReader.Open(<Client>).ReadFile(<path>)` (the `.ao` is UTF-16LE text) or any Bundles2 extractor.
 - The game's sound effects live in its FMOD banks (`FMOD/Desktop/*.bank`), not in loose files. A name that is not
-  already in the banks is silent, with or without `.ogg`: the client's FMOD lookup fails (`ERR_EVENT_NOTFOUND`) and the
-  clip plays without it. This holds even if the mod ships an `.ogg` file of that name: the file is never read.
+  already in the banks is silent, with or without `.ogg`: the client's FMOD lookup fails (`FMOD_ERR_EVENT_NOTFOUND`) and
+  the clip plays without it. This holds even if the mod ships an `.ogg` file of that name: the file is never read.
 - The block is JSON inside a string. A JSON error brings up a client exception window when the monster loads, for
   example `"Metadata/Monsters/Mods/checker-corpse/CheckerCorpse@1": Missing a name for object member.`
 
