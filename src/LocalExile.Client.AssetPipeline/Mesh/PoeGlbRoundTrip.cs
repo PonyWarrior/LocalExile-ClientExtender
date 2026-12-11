@@ -79,9 +79,9 @@ public static class PoeGlbRoundTrip
 
             byte[] data = File.ReadAllBytes(file);
             int supportedVersion = isSmd ? 3 : PoeFmtWriter.FmtVersion;
-            if (data.Length == 0 || data[0] != supportedVersion)
+            if (data.Length == 0 || (data[0] != supportedVersion && !(isSmd && data[0] == 1)))
             {
-                return new PoeGlbRoundTripReport(file, "SKIP", $"{(isSmd ? "SMD" : "FMT")} v{(data.Length > 0 ? data[0] : 0)} is not readable (only v{supportedVersion}).");
+                return new PoeGlbRoundTripReport(file, "SKIP", $"{(isSmd ? "SMD" : "FMT")} v{(data.Length > 0 ? data[0] : 0)} is not readable (only {(isSmd ? "v1 and v3" : $"v{supportedVersion}")}).");
             }
 
             string? ast = isSmd ? FindSiblingRigAst(file) : null;
@@ -269,12 +269,15 @@ public static class PoeGlbRoundTrip
         }
 
         int materialLosses = 0, renamedShapes = 0;
+        // Some stock v1 files repeat a shape name; the importer numbers the repeats to keep names unique.
+        HashSet<string> repeatedNames = aShapes.GroupBy(x => x.Name, StringComparer.Ordinal).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.Ordinal);
         for (int s = 0; s < aShapes.Count; s++)
         {
             PoeGlbShape sa = aShapes[s], sb = b.Shapes[s];
             if (sa.Name != sb.Name)
             {
-                if (ShapeNameKey(sa.Name) == ShapeNameKey(sb.Name))
+                if (ShapeNameKey(sa.Name) == ShapeNameKey(sb.Name)
+                    || (repeatedNames.Contains(sa.Name) && ShapeNameKey(sa.Name) == ShapeNameKey(sb.Name.TrimEnd("0123456789".ToCharArray()))))
                 {
                     renamedShapes++;
                 }
@@ -311,7 +314,7 @@ public static class PoeGlbRoundTrip
 
         if (renamedShapes > 0)
         {
-            warnings.Add($"{renamedShapes} shape name(s) come back lower-cased/sanitised by the importer");
+            warnings.Add($"{renamedShapes} shape name(s) come back lower-cased/sanitised by the importer (repeated names also numbered)");
         }
 
         if (materialLosses > 0)

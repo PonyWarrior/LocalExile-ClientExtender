@@ -1,0 +1,262 @@
+using System.Numerics;
+using System.Text;
+using LocalExile.Client.AssetPipeline.Mesh;
+using Xunit;
+
+namespace LocalExile.Client.AssetPipeline.Tests;
+
+public sealed class SmdV1ReaderTests
+{
+    // Normals/tangents chosen so that snorm8 encoding is exact enough to compare decoded values.
+    private static PoeVertex[] Vertices() =>
+    [
+        new(new Vector3(0f, 0f, 0f), Vector3.UnitZ, Vector3.UnitX, 1f, new Vector2(0f, 0f), 0, 255, 0, 0),
+        new(new Vector3(10f, 0f, 0f), Vector3.UnitZ, Vector3.UnitX, -1f, new Vector2(1f, 0f), 0, 128, 1, 127),
+        new(new Vector3(10f, 10f, 0f), new Vector3(0f, 0.6f, 0.8f), Vector3.UnitX, 1f, new Vector2(1f, 1f), 1, 255, 0, 0),
+        new(new Vector3(0f, 10f, 0f), -Vector3.UnitY, -Vector3.UnitZ, 1f, new Vector2(0f, 1f), 0, 200, 1, 55),
+    ];
+
+    private static readonly uint[] QuadIndices = [0, 1, 2, 0, 2, 3];
+
+    private static byte Snorm(float c) => unchecked((byte)(sbyte)Math.Clamp((int)MathF.Round(c * 127f), -127, 127));
+
+    /// <summary>Writes a version 1 .smd the way the stock files are laid out (see PoeSmdWriter.ReadV1).</summary>
+    internal static byte[] BuildV1(
+        IReadOnlyList<PoeVertex> vertices,
+        IReadOnlyList<uint> indices,
+        IReadOnlyList<(string Name, uint FirstTriangle)> shapes,
+        int trailerBytes = 32,
+        uint? nameBytesOverride = null)
+    {
+        int vertCount = vertices.Count;
+        int triCount = indices.Count / 3;
+        bool wide = vertCount > 0xFFFF;
+        byte[][] names = shapes.Select(s => Encoding.Unicode.GetBytes(s.Name)).ToArray();
+        using var ms = new MemoryStream();
+        using var w = new BinaryWriter(ms);
+        w.Write((byte)1);
+        w.Write((uint)triCount);
+        w.Write((uint)vertCount);
+        w.Write((byte)4);
+        w.Write((ushort)shapes.Count);
+        w.Write(nameBytesOverride ?? (uint)names.Sum(n => n.Length));
+        PoeBounds b = PoeBounds.Compute(vertices.ToArray());
+        foreach (float f in new[] { b.MinX, b.MaxX, b.MinY, b.MaxY, b.MinZ, b.MaxZ })
+        {
+            w.Write(f);
+        }
+
+        for (int i = 0; i < shapes.Count; i++)
+        {
+            w.Write((uint)names[i].Length);
+            w.Write(shapes[i].FirstTriangle);
+        }
+
+        foreach (byte[] n in names)
+        {
+            w.Write(n);
+        }
+
+        foreach (uint i in indices)
+        {
+            if (wide)
+            {
+                w.Write(i);
+            }
+            else
+            {
+                w.Write((ushort)i);
+            }
+        }
+
+        foreach (PoeVertex v in vertices)
+        {
+            w.Write(v.Position.X);
+            w.Write(v.Position.Y);
+            w.Write(v.Position.Z);
+            // Stock v1 stores 128 as zero: the v3 signed byte with its top bit flipped.
+            w.Write((byte)(Snorm(v.Normal.X) ^ 0x80));
+            w.Write((byte)(Snorm(v.Normal.Y) ^ 0x80));
+            w.Write((byte)(Snorm(v.Normal.Z) ^ 0x80));
+            w.Write((byte)128);
+            w.Write((byte)(Snorm(v.Tangent.X) ^ 0x80));
+            w.Write((byte)(Snorm(v.Tangent.Y) ^ 0x80));
+            w.Write((byte)(Snorm(v.Tangent.Z) ^ 0x80));
+            w.Write((byte)(v.Handedness < 0 ? 1 : 255));
+            w.Write(BitConverter.HalfToUInt16Bits((Half)v.Uv.X));
+            w.Write(BitConverter.HalfToUInt16Bits((Half)v.Uv.Y));
+            w.Write(new[] { v.Bone0, v.Bone1, v.Bone2, v.Bone3, v.Weight0, v.Weight1, v.Weight2, v.Weight3 });
+        }
+
+        w.Write(new byte[trailerBytes]);
+        w.Flush();
+        return ms.ToArray();
+    }
+
+    private static byte[] Quad(int trailerBytes = 32) =>
+        BuildV1(Vertices(), QuadIndices, [("BodyShape", 0), ("CapeShape", 1)], trailerBytes);
+
+    [Fact]
+    public void V1ReadsTheSameVerticesAsTheSameMeshInV3()
+    {
+        PoeVertex[] vertices = Vertices();
+        var v3Shapes = new[] { new PoeShapeRange("BodyShape", 0, 3), new PoeShapeRange("CapeShape", 3, 3) };
+        PoeSmdMesh v3 = PoeSmdWriter.Read(PoeSmdWriter.Write(vertices, QuadIndices, v3Shapes).SmdBytes);
+
+        PoeSmdMesh v1 = PoeSmdWriter.Read(Quad());
+
+        Assert.Equal(1, v1.Version);
+        Assert.Equal(0, v1.LodVersion);
+        Assert.Equal(0x3Cu, v1.Flags);
+        Assert.Equal(1, v1.LodCount);
+        Assert.Equal(v3.Indices, v1.Indices);
+        Assert.Equal(v3.Vertices.Count, v1.Vertices.Count);
+        for (int i = 0; i < v3.Vertices.Count; i++)
+        {
+            PoeVertex a = v3.Vertices[i], b = v1.Vertices[i];
+            Assert.Equal(a.Position, b.Position);
+            Assert.Equal(a.Normal, b.Normal);
+            Assert.Equal(a.Tangent, b.Tangent);
+            Assert.Equal(a.Handedness, b.Handedness);
+            Assert.Equal(a.Uv, b.Uv);
+            Assert.Equal((a.Bone0, a.Weight0, a.Bone1, a.Weight1, a.Bone2, a.Weight2, a.Bone3, a.Weight3), (b.Bone0, b.Weight0, b.Bone1, b.Weight1, b.Bone2, b.Weight2, b.Bone3, b.Weight3));
+        }
+
+        Assert.Equal(vertices[2].Normal.Y, v1.Vertices[2].Normal.Y, 0.01f);
+        Assert.Equal(-1f, v1.Vertices[1].Handedness);
+        Assert.Equal(new PoeBounds(0f, 10f, 0f, 10f, 0f, 0f), v1.Bounds);
+        Assert.Equal([new PoeShapeRange("BodyShape", 0, 3), new PoeShapeRange("CapeShape", 3, 3)], v1.Shapes);
+    }
+
+    [Fact]
+    public void V1ShapeRangesRunToTheNextShapeAndTheLastToTheEnd()
+    {
+        uint[] indices = [0, 1, 2, 0, 2, 3, 0, 1, 3, 1, 2, 3];
+        byte[] smd = BuildV1(Vertices(), indices, [("a", 0), ("b", 0), ("c", 3)]);
+        PoeSmdMesh mesh = PoeSmdWriter.Read(smd);
+        Assert.Equal([new PoeShapeRange("a", 0, 0), new PoeShapeRange("b", 0, 9), new PoeShapeRange("c", 9, 3)], mesh.Shapes);
+    }
+
+    [Fact]
+    public void V1WithMoreThan65535VerticesUses32BitIndices()
+    {
+        PoeVertex[] vertices = Enumerable.Range(0, 65537)
+            .Select(i => new PoeVertex(new Vector3(i, 0f, 0f), Vector3.UnitZ, Vector3.UnitX, 1f, Vector2.Zero))
+            .ToArray();
+        uint[] indices = [0, 65535, 65536];
+        PoeSmdMesh mesh = PoeSmdWriter.Read(BuildV1(vertices, indices, [("bigShape", 0)]));
+        Assert.Equal(indices, mesh.Indices);
+        Assert.Equal(65536f, mesh.Vertices[65536].Position.X);
+    }
+
+    [Fact]
+    public void V1KeepsALongerSkinTrailer()
+    {
+        Assert.Equal(4, PoeSmdWriter.Read(Quad(trailerBytes: 896)).Vertices.Count);
+    }
+
+    [Fact]
+    public void InspectReportsV1ShapeNames()
+    {
+        SmdValidationInfo info = PoeSmdWriter.Inspect(Quad());
+        Assert.Equal(1, info.Version);
+        Assert.Equal(4, info.VertexCount);
+        Assert.Equal(2, info.TriangleCount);
+        Assert.Equal(["BodyShape", "CapeShape"], info.Shapes.Select(s => s.Name));
+    }
+
+    [Fact]
+    public void V1HasOneLevel()
+    {
+        ArgumentOutOfRangeException ex = Assert.Throws<ArgumentOutOfRangeException>(() => PoeSmdWriter.Read(Quad(), lod: 1));
+        Assert.Contains("1 LOD level", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void V2IsStillRefused()
+    {
+        byte[] smd = Quad();
+        smd[0] = 2;
+        InvalidDataException ex = Assert.Throws<InvalidDataException>(() => PoeSmdWriter.Read(smd));
+        Assert.Contains("v1 and v3", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("got v2", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void V1WithoutTrailerIsRejected()
+    {
+        InvalidDataException ex = Assert.Throws<InvalidDataException>(() => PoeSmdWriter.Read(Quad(trailerBytes: 31)));
+        Assert.Contains("trailer", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void V1NameBytesMustMatchTheHeader()
+    {
+        byte[] smd = BuildV1(Vertices(), QuadIndices, [("BodyShape", 0), ("CapeShape", 1)], nameBytesOverride: 2);
+        InvalidDataException ex = Assert.Throws<InvalidDataException>(() => PoeSmdWriter.Read(smd));
+        Assert.Contains("the header says 2", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(0u, 3u)] // past the triangle count
+    [InlineData(1u, 0u)] // before the previous shape
+    public void V1ShapeStartsMustBeInOrderAndInRange(uint first, uint second)
+    {
+        byte[] smd = BuildV1(Vertices(), QuadIndices, [("a", first), ("b", second)]);
+        InvalidDataException ex = Assert.Throws<InvalidDataException>(() => PoeSmdWriter.Read(smd));
+        Assert.Contains("starts at triangle", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void V1IndexOutOfRangeIsRejected()
+    {
+        byte[] smd = BuildV1(Vertices(), [0, 1, 4], [("a", 0)]);
+        InvalidDataException ex = Assert.Throws<InvalidDataException>(() => PoeSmdWriter.Read(smd));
+        Assert.Contains("out of range", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(50)] // in the shape table
+    [InlineData(80)] // in the names
+    [InlineData(96)] // in the indices
+    [InlineData(120)] // in the vertices
+    public void V1CutShortIsRejected(int length)
+    {
+        byte[] smd = Quad();
+        InvalidDataException ex = Assert.Throws<InvalidDataException>(() => PoeSmdWriter.Read(smd.AsSpan(0, length)));
+        Assert.Contains("SMD v1", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RoundTripChecksAV1MeshWithItsRig()
+    {
+        var bones = new[]
+        {
+            new AstBone("root", -1, Matrix4x4.Identity),
+            new AstBone("tip", 0, Matrix4x4.CreateTranslation(10f, 0f, 2f)),
+        };
+        var track = new AstBoneTrack(
+            1,
+            [new AstVec3Keyframe(0f, Vector3.One), new AstVec3Keyframe(10f, Vector3.One)],
+            [new AstQuatKeyframe(0f, Quaternion.Identity), new AstQuatKeyframe(10f, Quaternion.CreateFromAxisAngle(Vector3.UnitX, 0.5f))],
+            [new AstVec3Keyframe(0f, new Vector3(10f, 0f, 2f)), new AstVec3Keyframe(10f, new Vector3(10f, 5f, 2f))]);
+        byte[] ast = PoeAstWriter.WriteV7(bones, [new AstAnimationClip("wave", 30, (byte)'l', [track])]);
+        // Stock v1 files can repeat a shape name; the importer numbers the repeat, which is a warning, not a failure.
+        byte[] smd = BuildV1(Vertices(), QuadIndices, [("BodyShape", 0), ("BodyShape", 1)]);
+        string dir = Path.Combine(Path.GetTempPath(), "lece-smd-v1-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            File.WriteAllBytes(Path.Combine(dir, "rig_test.smd"), smd);
+            File.WriteAllBytes(Path.Combine(dir, "rig.ast"), ast);
+            PoeGlbRoundTripReport report = PoeGlbRoundTrip.CheckFile(Path.Combine(dir, "rig_test.smd"));
+            Assert.True(report.Status == "PASS", report.Detail);
+            Assert.True(report.Stable);
+            Assert.Contains("repeated names also numbered", report.Warnings, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+}
