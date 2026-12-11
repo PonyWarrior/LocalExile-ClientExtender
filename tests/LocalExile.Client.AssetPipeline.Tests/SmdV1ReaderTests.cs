@@ -307,6 +307,18 @@ public sealed class SmdV1ReaderTests
         Assert.Contains("counts out of range", ex.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(0x03FFFFFFu, 4u)] // vertex bytes just under int.MaxValue
+    [InlineData(4u, 0x0AAAAAAAu)] // index bytes just under int.MaxValue (vertices > 65535: 4-byte indices)
+    public void V1CountsJustUnderTheLimitAreTruncatedNotOverflowed(uint vertices, uint triangles)
+    {
+        byte[] smd = BuildV1(Vertices(), QuadIndices, [("BodyShape", 0)]);
+        BinaryPrimitives.WriteUInt32LittleEndian(smd.AsSpan(5), triangles == 4u ? vertices : 70000u);
+        BinaryPrimitives.WriteUInt32LittleEndian(smd.AsSpan(1), triangles == 4u ? 2u : triangles);
+        InvalidDataException ex = Assert.Throws<InvalidDataException>(() => PoeSmdWriter.Read(smd));
+        Assert.Contains("Truncated", ex.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void AV1FileShorterThan45BytesIsTooShort()
     {
@@ -332,6 +344,15 @@ public sealed class SmdV1ReaderTests
     public void RoundTripAcceptsOnlyTheImportersRenames(string source, string result, int repeat, bool expected)
     {
         Assert.Equal(expected, PoeGlbRoundTrip.IsImporterRename(source, result, repeat));
+    }
+
+    [Fact]
+    public void RepeatsAreCountedTheWayTheImporterDeDuplicates()
+    {
+        // The importer keeps '_' and ignores case: Body_Shape and BodyShape are different names, bodyShape repeats BodyShape.
+        Assert.NotEqual(PoeGlbRoundTrip.ImporterShapeKey("Body_Shape", 0), PoeGlbRoundTrip.ImporterShapeKey("BodyShape", 1), StringComparer.OrdinalIgnoreCase);
+        Assert.Equal(PoeGlbRoundTrip.ImporterShapeKey("bodyshape", 0), PoeGlbRoundTrip.ImporterShapeKey("BodyShape", 1), StringComparer.OrdinalIgnoreCase);
+        Assert.Equal("shape3Shape", PoeGlbRoundTrip.ImporterShapeKey(string.Empty, 3));
     }
 
     [Fact]

@@ -271,11 +271,11 @@ public static class PoeGlbRoundTrip
 
         int materialLosses = 0, renamedShapes = 0;
         // Some stock v1 files repeat a shape name; the importer numbers the k-th repeat "...Shape{k}" (MakeUniqueShapeName).
-        var seenKeys = new Dictionary<string, int>(StringComparer.Ordinal);
+        var seenKeys = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         for (int s = 0; s < aShapes.Count; s++)
         {
             PoeGlbShape sa = aShapes[s], sb = b.Shapes[s];
-            string key = ShapeNameKey(sa.Name);
+            string key = ImporterShapeKey(sa.Name, s);
             int repeat = seenKeys.GetValueOrDefault(key);
             seenKeys[key] = repeat + 1;
             if (sa.Name != sb.Name)
@@ -326,7 +326,6 @@ public static class PoeGlbRoundTrip
         }
     }
 
-    /// <summary>The importers lower-case shape names, drop non-alphanumerics and add a "Shape" suffix; compare what survives.</summary>
     /// <summary>
     /// True when <paramref name="result"/> is what the importer makes of <paramref name="source"/>: the same name
     /// lower-cased/sanitised, or for the <paramref name="repeat"/>-th earlier use of that name (1, 2, ...) the name
@@ -344,6 +343,17 @@ public static class PoeGlbRoundTrip
         return repeat > 0 && result.EndsWith(suffix, StringComparison.Ordinal) && key == ShapeNameKey(result[..^suffix.Length]);
     }
 
+    /// <summary>
+    /// The name the importer de-duplicates on (<see cref="PoeMeshHelpers.MakeUniqueShapeName"/>, case-insensitive):
+    /// export-glb drops the "Shape" suffix, the importer sanitises the rest and adds "Shape" back.
+    /// </summary>
+    internal static string ImporterShapeKey(string name, int index)
+    {
+        string matName = name.EndsWith("Shape", StringComparison.OrdinalIgnoreCase) && name.Length > 5 ? name[..^5] : name;
+        return PoeMeshHelpers.SanitizeIdentifier(matName, $"shape{index}") + "Shape";
+    }
+
+    /// <summary>The importers lower-case shape names, drop non-alphanumerics and add a "Shape" suffix; compare what survives.</summary>
     private static string ShapeNameKey(string name)
     {
         string key = new(name.Where(char.IsAsciiLetterOrDigit).Select(char.ToLowerInvariant).ToArray());

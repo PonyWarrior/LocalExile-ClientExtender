@@ -398,7 +398,7 @@ public static class PoeSmdWriter
 
         uint rawTris = BinaryPrimitives.ReadUInt32LittleEndian(smdBytes.Slice(1, 4));
         uint rawVerts = BinaryPrimitives.ReadUInt32LittleEndian(smdBytes.Slice(5, 4));
-        // Bounds the counts so the size arithmetic below cannot overflow (an .smd is far smaller than 2 GB).
+        // Bounds the counts so the byte-size products below fit in an int; EnsureAvailable then checks them against the file.
         if (rawTris > int.MaxValue / 12 || rawVerts > int.MaxValue / 32)
         {
             throw new InvalidDataException($"SMD v1 counts out of range ({rawTris} triangles, {rawVerts} vertices).");
@@ -788,7 +788,7 @@ public static class PoeSmdWriter
 
     private static void EnsureAvailable(ReadOnlySpan<byte> data, int offset, int needed, string context)
     {
-        if (offset < 0 || needed < 0 || offset + needed > data.Length)
+        if (offset < 0 || needed < 0 || (long)offset + needed > data.Length)
         {
             throw new InvalidDataException($"Truncated data in {context} (need {needed} bytes at {offset}, length={data.Length}).");
         }
