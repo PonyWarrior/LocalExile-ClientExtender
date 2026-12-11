@@ -1,0 +1,252 @@
+using System.Numerics;
+using System.Text;
+using LocalExile.Client.AssetPipeline.Mesh;
+using Xunit;
+
+namespace LocalExile.Client.AssetPipeline.Tests;
+
+public sealed class ClipCopyTests
+{
+    // Shaped like a stock version 3 Rig.amd: tab indents, events as name / ms / position, a float count after the events.
+    private static readonly string[] AmdLines =
+    [
+        "version 3",
+        "2",
+        "\"attack\"",
+        "\tonce",
+        "\t1000",
+        "\t2",
+        "\t\"contact\"",
+        "\t\t500",
+        "\t\t-14.3051 -144.803 -101.684",
+        "\t\"swing_sound\"",
+        "\t\t750",
+        "\t\t0 0 0",
+        "\t0",
+        "\"walk\"",
+        "\tloop",
+        "\t800",
+        "\t0",
+        "\t0",
+        "",
+    ];
+
+    private static byte[] AmdBytes(params string[] lines) =>
+        new UnicodeEncoding(false, false).GetBytes(string.Join("\r\n", lines));
+
+    private static AstBoneTrack Track(int bone, params float[] frames) =>
+        new(
+            bone,
+            [.. frames.Select(f => new AstVec3Keyframe(f, Vector3.One))],
+            [.. frames.Select(f => new AstQuatKeyframe(f, Quaternion.Identity))],
+            [.. frames.Select(f => new AstVec3Keyframe(f, new Vector3(f, 0, 0)))]);
+
+    private static AstSkeleton Rig(int lights = 0) =>
+        new(
+            7,
+            [new AstBone("root", -1, Matrix4x4.Identity), new AstBone("arm", 0, Matrix4x4.Identity)],
+            [
+                new AstAnimationClip("attack", 30, (byte)'o', [Track(0, 0f, 15f, 30f), Track(1, 0f, 10f)]),
+                new AstAnimationClip("walk", 30, (byte)'l', [Track(0, 0f, 24f)]),
+            ],
+            LightCount: lights);
+
+    private static AmdDocument Amd() => PoeAmdFile.Read(AmdBytes(AmdLines));
+
+    [Fact]
+    public void AmdRoundTripsByteForByte()
+    {
+        byte[] bytes = AmdBytes([.. AmdLines[..^1], "BoneGroups 1", "\"arm\"", "1", "arm", ""]);
+        AmdDocument doc = PoeAmdFile.Read(bytes);
+
+        Assert.Equal(3, doc.Version);
+        Assert.Equal(["attack", "walk"], doc.Clips.Select(c => c.Name));
+        Assert.Equal("once", doc.Clips[0].Playback);
+        Assert.Equal(1000, doc.Clips[0].LengthMs);
+        Assert.Equal(new AmdEvent("contact", 500, "-14.3051 -144.803 -101.684"), doc.Clips[0].Events[0]);
+        Assert.Equal(["\t0"], doc.Clips[0].RestLines);
+        Assert.Equal("loop", doc.Clips[1].Playback);
+        Assert.Equal(["BoneGroups 1", "\"arm\"", "1", "arm", ""], doc.TailLines);
+        Assert.Equal(bytes, PoeAmdFile.Write(doc));
+    }
+
+    [Theory]
+    [InlineData("nope", "version N")]
+    [InlineData("version 3|3|\"walk\"|\tloop|\t800|\t0|\t0", "count line says 3 clips, found 1")]
+    [InlineData("version 3|1|\"walk\"|\tloop|\t800|\t2|\t\"contact\"", "declares 2 events")]
+    [InlineData("version 3|1|\"walk\"|\tloop|\tlong|\t0", "no valid length")]
+    [InlineData("version 3|1|\"walk\"|\tloop|\t800|\t1|\tcontact|\t\t1|\t\t0 0 0", "event 0 has no quoted name")]
+    public void AmdReadRejectsBrokenFiles(string text, string message)
+    {
+        var ex = Assert.Throws<InvalidDataException>(() => PoeAmdFile.Read(AmdBytes(text.Split('|'))));
+        Assert.Contains(message, ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AmdWriteRejectsAQuoteInAName()
+    {
+        AmdDocument doc = Amd();
+        AmdDocument bad = doc with { Clips = [doc.Clips[0] with { Name = "a\"b" }] };
+        var ex = Assert.Throws<ArgumentException>(() => PoeAmdFile.Write(bad));
+        Assert.Equal("doc", ex.ParamName);
+    }
+
+    [Fact]
+    public void CopyMovesTheContactAndWarpsKeysAndEvents()
+    {
+        AstSkeleton rig = Rig();
+        AmdDocument amd = Amd();
+
+        ClipCopyResult r = PoeClipCopy.CopyWithContact(rig, amd, "attack", "zz_attack_late", 0.8);
+
+        Assert.Equal(2, r.Index);
+        Assert.Equal(1000, r.LengthMs);
+        Assert.Equal(800, r.ContactMs);
+        Assert.Equal(["attack", "walk", "zz_attack_late"], r.Skeleton.Animations.Select(a => a.Name));
+        Assert.Equal(["attack", "walk", "zz_attack_late"], r.Amd.Clips.Select(c => c.Name));
+
+        // 30 frames, contact at 0.5: frame 15 (the contact) -> 24, frame 10 (u 1/3) -> 16, ends stay.
+        AstAnimationClip copy = r.Skeleton.Animations[2];
+        Assert.Equal([0f, 24f, 30f], copy.Tracks[0].RotationKeys.Select(k => k.Frame));
+        Assert.Equal([0f, 24f, 30f], copy.Tracks[0].ScaleKeys.Select(k => k.Frame));
+        Assert.Equal([0f, 24f, 30f], copy.Tracks[0].TranslationKeys.Select(k => k.Frame));
+        Assert.Equal(16f, copy.Tracks[1].TranslationKeys[1].Frame, 4);
+        Assert.Equal(15f, copy.Tracks[0].TranslationKeys[1].Value.X); // poses keep their values, only times move
+        Assert.Equal((byte)'o', copy.Playback);
+
+        AmdClip meta = r.Amd.Clips[2];
+        Assert.Equal([new AmdEvent("contact", 800, "-14.3051 -144.803 -101.684"), new AmdEvent("swing_sound", 900, "0 0 0")], meta.Events);
+        Assert.Equal(amd.Clips[0].RestLines, meta.RestLines);
+
+        // The inputs are untouched and the stock clips keep their place.
+        Assert.Equal(15f, rig.Animations[0].Tracks[0].RotationKeys[1].Frame);
+        Assert.Equal(2, amd.Clips.Count);
+        Assert.Same(rig.Animations[0], r.Skeleton.Animations[0]);
+    }
+
+    [Fact]
+    public void ACopyCanAlsoMoveTheContactEarlier()
+    {
+        ClipCopyResult r = PoeClipCopy.CopyWithContact(Rig(), Amd(), "attack", "zz_fast", 0.25);
+        Assert.Equal(250, r.ContactMs);
+        Assert.Equal([0f, 7.5f, 30f], r.Skeleton.Animations[2].Tracks[0].RotationKeys.Select(k => k.Frame));
+        Assert.Equal(625, r.Amd.Clips[2].Events[1].Ms); // 0.75 -> 0.25 + 0.25 * 0.75 / 0.5
+    }
+
+    [Fact]
+    public void TheCopyWritesAndReadsBackAsAVersion7Rig()
+    {
+        ClipCopyResult r = PoeClipCopy.CopyWithContact(Rig(), Amd(), "attack", "zz_attack_late", 0.8);
+        AstSkeleton back = PoeAstWriter.Read(PoeAstWriter.WriteV7(r.Skeleton));
+        Assert.Equal(7, back.Version);
+        Assert.Equal(["attack", "walk", "zz_attack_late"], back.Animations.Select(a => a.Name));
+        Assert.Equal([0f, 24f, 30f], back.Animations[2].Tracks[0].RotationKeys.Select(k => k.Frame));
+        Assert.Equal(r.Amd, PoeAmdFile.Read(PoeAmdFile.Write(r.Amd)), new AmdComparer());
+    }
+
+    [Theory]
+    [InlineData("zz_new", "nope", 0.8, "no clip named 'nope'")]
+    [InlineData("aaa", "attack", 0.8, "must sort after every clip")]
+    [InlineData("WALK", "attack", 0.8, "already has a clip named 'WALK'")]
+    [InlineData("zz new", "attack", 0.8, "printable ASCII")]
+    [InlineData("zz\"q", "attack", 0.8, "printable ASCII")]
+    [InlineData("", "attack", 0.8, "printable ASCII")]
+    [InlineData("zz_new", "walk", 0.8, "exactly one 'contact' event")]
+    [InlineData("zz_new", "attack", 0.0, "between 0 and 1")]
+    [InlineData("zz_new", "attack", 1.0, "between 0 and 1")]
+    [InlineData("zz_new", "attack", double.NaN, "between 0 and 1")]
+    [InlineData("zz_new", "attack", 0.0001, "would land at 0 ms")]
+    public void CopyRejectsWhatWouldBreakTheRig(string name, string source, double fraction, string message)
+    {
+        var ex = Assert.ThrowsAny<ArgumentException>(() => PoeClipCopy.CopyWithContact(Rig(), Amd(), source, name, fraction));
+        Assert.Contains(message, ex.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    [InlineData(1000)]
+    public void CopyNeedsExactlyOneContactInsideTheClip(int extraContactOrMs)
+    {
+        AmdDocument amd = Amd();
+        AmdClip attack = amd.Clips[0];
+        AmdEvent[] events = extraContactOrMs == 2
+            ? [.. attack.Events, new AmdEvent("contact", 600, "0 0 0")]
+            : [attack.Events[0] with { Ms = extraContactOrMs }, attack.Events[1]];
+        AmdDocument bad = amd with { Clips = [attack with { Events = events }, amd.Clips[1]] };
+
+        var ex = Assert.Throws<ArgumentException>(() => PoeClipCopy.CopyWithContact(Rig(), bad, "attack", "zz_new", 0.8));
+        Assert.Contains("exactly one 'contact' event", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CopyRejectsARigWithLightsOrAnotherRigsAmd()
+    {
+        var lights = Assert.Throws<ArgumentException>(() => PoeClipCopy.CopyWithContact(Rig(lights: 1), Amd(), "attack", "zz_new", 0.8));
+        Assert.Contains("light", lights.Message, StringComparison.Ordinal);
+
+        AmdDocument amd = Amd();
+        AmdDocument other = amd with { Clips = [amd.Clips[1], amd.Clips[0]] };
+        var mismatch = Assert.Throws<ArgumentException>(() => PoeClipCopy.CopyWithContact(Rig(), other, "attack", "zz_new", 0.8));
+        Assert.Contains("different clips", mismatch.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CopyRejectsAClipWithoutKeyTime()
+    {
+        AstSkeleton rig = Rig();
+        AstSkeleton still = rig with { Animations = [rig.Animations[0] with { Tracks = [Track(0, 0f)] }, rig.Animations[1]] };
+        var ex = Assert.Throws<ArgumentException>(() => PoeClipCopy.CopyWithContact(still, Amd(), "attack", "zz_new", 0.8));
+        Assert.Contains("no keys after frame 0", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WarpKeepsKeyOrderAndEnds()
+    {
+        Assert.Equal(0, PoeClipCopy.Warp(0, 0.5, 0.8));
+        Assert.Equal(1, PoeClipCopy.Warp(1, 0.5, 0.8), 12);
+        Assert.Equal(0.8, PoeClipCopy.Warp(0.5, 0.5, 0.8), 12);
+        double[] w = [.. Enumerable.Range(0, 101).Select(i => PoeClipCopy.Warp(i / 100.0, 0.644, 0.85))];
+        Assert.True(w.Zip(w.Skip(1)).All(p => p.First < p.Second));
+    }
+
+    [Fact]
+    public void CliCopiesAClipIntoAnotherFolder()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "lece-copyclip-" + Guid.NewGuid().ToString("N"));
+        string outDir = Path.Combine(dir, "out");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string ast = Path.Combine(dir, "Rig.ast");
+            string amd = Path.Combine(dir, "Rig.amd");
+            File.WriteAllBytes(ast, PoeAstWriter.WriteV7(Rig()));
+            File.WriteAllBytes(amd, AmdBytes(AmdLines));
+
+            string[] Args(string contact, string to) =>
+                ["copy-clip", "--ast", ast, "--amd", amd, "--from", "attack", "--name", "zz_late", "--contact", contact, "--out", to];
+
+            Assert.Equal(0, Program.Main(Args("0.8", outDir)));
+            Assert.Equal(["attack", "walk", "zz_late"], PoeAstWriter.Read(File.ReadAllBytes(Path.Combine(outDir, "Rig.ast"))).Animations.Select(a => a.Name));
+            Assert.Equal(800, PoeAmdFile.Read(File.ReadAllBytes(Path.Combine(outDir, "Rig.amd"))).Clips[2].Events[0].Ms);
+
+            Assert.Equal(2, Program.Main(Args("0,8", Path.Combine(dir, "out2"))));
+            Assert.Equal(2, Program.Main(Args("-0.5", Path.Combine(dir, "out2"))));
+            byte[] before = File.ReadAllBytes(ast);
+            Assert.Equal(2, Program.Main(Args("0.8", dir)));
+            Assert.Equal(before, File.ReadAllBytes(ast));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    private sealed class AmdComparer : IEqualityComparer<AmdDocument>
+    {
+        public bool Equals(AmdDocument? x, AmdDocument? y) =>
+            x is not null && y is not null && PoeAmdFile.Write(x).AsSpan().SequenceEqual(PoeAmdFile.Write(y));
+
+        public int GetHashCode(AmdDocument obj) => 0;
+    }
+}
