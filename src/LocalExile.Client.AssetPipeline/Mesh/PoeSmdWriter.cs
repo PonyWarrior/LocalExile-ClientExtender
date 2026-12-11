@@ -336,7 +336,7 @@ public static class PoeSmdWriter
     }
 
     /// <summary>
-    /// Inspects any PoE 3.29.3d <c>.smd</c> file (v3 <c>DOLm</c> as well as legacy v1/v2 headers).
+    /// Inspects any PoE 3.29.3d <c>.smd</c> file: v3 <c>DOLm</c> and v1 files are read in full, v2 reports its header only.
     /// </summary>
     public static SmdValidationInfo Inspect(ReadOnlySpan<byte> smdBytes)
     {
@@ -391,9 +391,22 @@ public static class PoeSmdWriter
             throw new ArgumentOutOfRangeException(nameof(lod), lod, "SMD has 1 LOD level(s).");
         }
 
-        int triCount = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(smdBytes.Slice(1, 4)));
-        int indexCount = checked(triCount * 3);
-        int vertCount = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(smdBytes.Slice(5, 4)));
+        if (smdBytes[9] != 4)
+        {
+            throw new InvalidDataException($"Unexpected SMD v1 header byte 9: {smdBytes[9]} (every known v1 file has 4).");
+        }
+
+        uint rawTris = BinaryPrimitives.ReadUInt32LittleEndian(smdBytes.Slice(1, 4));
+        uint rawVerts = BinaryPrimitives.ReadUInt32LittleEndian(smdBytes.Slice(5, 4));
+        // Bounds the counts so the size arithmetic below cannot overflow (an .smd is far smaller than 2 GB).
+        if (rawTris > int.MaxValue / 12 || rawVerts > int.MaxValue / 32)
+        {
+            throw new InvalidDataException($"SMD v1 counts out of range ({rawTris} triangles, {rawVerts} vertices).");
+        }
+
+        int triCount = (int)rawTris;
+        int indexCount = triCount * 3;
+        int vertCount = (int)rawVerts;
         int shapeCount = BinaryPrimitives.ReadUInt16LittleEndian(smdBytes.Slice(10, 2));
         long nameBytes = BinaryPrimitives.ReadUInt32LittleEndian(smdBytes.Slice(12, 4));
         var bounds = new PoeBounds(
@@ -411,15 +424,26 @@ public static class PoeSmdWriter
         long nameSum = 0;
         for (int i = 0; i < shapeCount; i++)
         {
-            nameLens[i] = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(smdBytes.Slice(pos, 4)));
-            firstTris[i] = BinaryPrimitives.ReadUInt32LittleEndian(smdBytes.Slice(pos + 4, 4));
-            if (firstTris[i] > (uint)triCount || (i > 0 && firstTris[i] < firstTris[i - 1]))
+            uint nameLen = BinaryPrimitives.ReadUInt32LittleEndian(smdBytes.Slice(pos, 4));
+            if (nameLen > (uint)smdBytes.Length || (nameLen & 1) != 0)
             {
-                throw new InvalidDataException($"SMD v1 shape {i} starts at triangle {firstTris[i]}, outside 0..{triCount} or before the previous shape.");
+                throw new InvalidDataException($"SMD v1 shape {i} name length {nameLen} is odd or longer than the file.");
+            }
+
+            nameLens[i] = (int)nameLen;
+            firstTris[i] = BinaryPrimitives.ReadUInt32LittleEndian(smdBytes.Slice(pos + 4, 4));
+            if (firstTris[i] > (uint)triCount || (i == 0 ? firstTris[i] != 0 : firstTris[i] < firstTris[i - 1]))
+            {
+                throw new InvalidDataException($"SMD v1 shape {i} starts at triangle {firstTris[i]}: the first shape must start at 0, the others at or after the previous one and at most {triCount}.");
             }
 
             nameSum += nameLens[i];
             pos += 8;
+        }
+
+        if (shapeCount == 0 && triCount > 0)
+        {
+            throw new InvalidDataException($"SMD v1 has {triCount} triangles but no shapes.");
         }
 
         if (nameSum != nameBytes)
@@ -438,7 +462,7 @@ public static class PoeSmdWriter
         }
 
         int idxWidth = vertCount > 0xFFFF ? 4 : 2;
-        int idxBytes = checked(indexCount * idxWidth);
+        int idxBytes = indexCount * idxWidth;
         EnsureAvailable(smdBytes, pos, idxBytes, "SMD v1 indices");
         uint[] indices = new uint[indexCount];
         for (int i = 0; i < indexCount; i++)
@@ -456,7 +480,7 @@ public static class PoeSmdWriter
 
         pos += idxBytes;
         int stride = PoeFmtWriter.ComputeVertexStride(SmdV1VertexFlags);
-        int vertBytes = checked(vertCount * stride);
+        int vertBytes = vertCount * stride;
         EnsureAvailable(smdBytes, pos, vertBytes, "SMD v1 vertices");
         byte[] vertexData = smdBytes.Slice(pos, vertBytes).ToArray();
         for (int o = 0; o < vertexData.Length; o += stride)
@@ -654,10 +678,16 @@ public static class PoeSmdWriter
     }
 
     /// <summary>
-    /// Round-trip parses and verifies a <c>.smd</c> + <c>.smd.header</c> pair.
+    /// Round-trip parses and verifies a v3 <c>.smd</c> + <c>.smd.header</c> pair.
     /// </summary>
+    /// <exception cref="InvalidDataException">The pair does not match, or the <c>.smd</c> is not v3 (use <see cref="Inspect"/> for v1).</exception>
     public static SmdValidationInfo Validate(ReadOnlySpan<byte> smdBytes, ReadOnlySpan<byte> headerBytes)
     {
+        if (smdBytes.Length > 0 && smdBytes[0] != 3)
+        {
+            throw new InvalidDataException($"Validate checks v3 .smd/.smd.header pairs; got v{smdBytes[0]}. Use Inspect for v1.");
+        }
+
         PoeSmdMesh mesh = Read(smdBytes);
         int vertCount = mesh.Vertices.Count;
         int triCount = mesh.Indices.Count / 3;

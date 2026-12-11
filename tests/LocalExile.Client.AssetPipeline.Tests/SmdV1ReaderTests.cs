@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Numerics;
 using System.Text;
 using LocalExile.Client.AssetPipeline.Mesh;
@@ -26,7 +27,8 @@ public sealed class SmdV1ReaderTests
         IReadOnlyList<uint> indices,
         IReadOnlyList<(string Name, uint FirstTriangle)> shapes,
         int trailerBytes = 32,
-        uint? nameBytesOverride = null)
+        uint? nameBytesOverride = null,
+        byte headerByte9 = 4)
     {
         int vertCount = vertices.Count;
         int triCount = indices.Count / 3;
@@ -37,7 +39,7 @@ public sealed class SmdV1ReaderTests
         w.Write((byte)1);
         w.Write((uint)triCount);
         w.Write((uint)vertCount);
-        w.Write((byte)4);
+        w.Write(headerByte9);
         w.Write((ushort)shapes.Count);
         w.Write(nameBytesOverride ?? (uint)names.Sum(n => n.Length));
         PoeBounds b = PoeBounds.Compute(vertices.ToArray());
@@ -199,12 +201,21 @@ public sealed class SmdV1ReaderTests
 
     [Theory]
     [InlineData(0u, 3u)] // past the triangle count
+    [InlineData(1u, 1u)] // the first shape does not start at 0
     [InlineData(1u, 0u)] // before the previous shape
     public void V1ShapeStartsMustBeInOrderAndInRange(uint first, uint second)
     {
         byte[] smd = BuildV1(Vertices(), QuadIndices, [("a", first), ("b", second)]);
         InvalidDataException ex = Assert.Throws<InvalidDataException>(() => PoeSmdWriter.Read(smd));
         Assert.Contains("starts at triangle", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void V1ShapeStartingBeforeThePreviousOneIsRejected()
+    {
+        byte[] smd = BuildV1(Vertices(), QuadIndices, [("a", 0), ("b", 2), ("c", 1)]);
+        InvalidDataException ex = Assert.Throws<InvalidDataException>(() => PoeSmdWriter.Read(smd));
+        Assert.Contains("shape 2 starts at triangle 1", ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -225,6 +236,102 @@ public sealed class SmdV1ReaderTests
         byte[] smd = Quad();
         InvalidDataException ex = Assert.Throws<InvalidDataException>(() => PoeSmdWriter.Read(smd.AsSpan(0, length)));
         Assert.Contains("SMD v1", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void V1DecodesStockStyleBiasedBytes()
+    {
+        // One vertex written byte by byte as a stock v1 file stores it: 128 is zero, 255 is +1, 1 is -1.
+        byte[] smd = BuildV1(Vertices(), QuadIndices, [("BodyShape", 0)]);
+        int vertexStart = smd.Length - 32 - (4 * 32);
+        byte[] raw = [0x80, 0x80, 0xFF, 0x80, 0x01, 0x80, 0x80, 0x01];
+        raw.CopyTo(smd, vertexStart + 12);
+        PoeVertex v = PoeSmdWriter.Read(smd).Vertices[0];
+        Assert.Equal(new Vector3(0f, 0f, 1f), v.Normal);
+        Assert.Equal(new Vector3(-1f, 0f, 0f), v.Tangent);
+        Assert.Equal(-1f, v.Handedness);
+
+        raw[7] = 0xFF;
+        raw.CopyTo(smd, vertexStart + 12);
+        Assert.Equal(1f, PoeSmdWriter.Read(smd).Vertices[0].Handedness);
+    }
+
+    [Fact]
+    public void V1WithNoTrianglesAndNoShapesIsAnEmptyMesh()
+    {
+        PoeSmdMesh mesh = PoeSmdWriter.Read(BuildV1(Vertices(), [], []));
+        Assert.Empty(mesh.Indices);
+        Assert.Empty(mesh.Shapes);
+        Assert.Equal(4, mesh.Vertices.Count);
+    }
+
+    [Fact]
+    public void V1WithTrianglesButNoShapesIsRejected()
+    {
+        InvalidDataException ex = Assert.Throws<InvalidDataException>(() => PoeSmdWriter.Read(BuildV1(Vertices(), QuadIndices, [])));
+        Assert.Contains("no shapes", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void V1ShapeWithAnEmptyNameIsRead()
+    {
+        PoeSmdMesh mesh = PoeSmdWriter.Read(BuildV1(Vertices(), QuadIndices, [(string.Empty, 0), ("CapeShape", 1)]));
+        Assert.Equal([new PoeShapeRange(string.Empty, 0, 3), new PoeShapeRange("CapeShape", 3, 3)], mesh.Shapes);
+    }
+
+    [Fact]
+    public void V1ShapeNameWithAnOddByteLengthIsRejected()
+    {
+        byte[] smd = Quad();
+        BinaryPrimitives.WriteUInt32LittleEndian(smd.AsSpan(40), 17);
+        InvalidDataException ex = Assert.Throws<InvalidDataException>(() => PoeSmdWriter.Read(smd));
+        Assert.Contains("name length 17", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void V1WithAnUnknownHeaderByteIsRejected()
+    {
+        byte[] smd = BuildV1(Vertices(), QuadIndices, [("BodyShape", 0)], headerByte9: 3);
+        InvalidDataException ex = Assert.Throws<InvalidDataException>(() => PoeSmdWriter.Read(smd));
+        Assert.Contains("header byte 9", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(1, 0xFFFFFFFFu)] // triangles
+    [InlineData(5, 0x80000000u)] // vertices
+    public void V1WithHugeCountsIsRejectedAsBadData(int offset, uint value)
+    {
+        byte[] smd = Quad();
+        BinaryPrimitives.WriteUInt32LittleEndian(smd.AsSpan(offset), value);
+        InvalidDataException ex = Assert.Throws<InvalidDataException>(() => PoeSmdWriter.Read(smd));
+        Assert.Contains("counts out of range", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AV1FileShorterThan45BytesIsTooShort()
+    {
+        InvalidDataException ex = Assert.Throws<InvalidDataException>(() => PoeSmdWriter.Read(Quad().AsSpan(0, 44)));
+        Assert.Contains("SMD too short", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ValidateRefusesV1()
+    {
+        InvalidDataException ex = Assert.Throws<InvalidDataException>(() => PoeSmdWriter.Validate(Quad(), new byte[64]));
+        Assert.Contains("Use Inspect for v1", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("BodyShape", "BodyShape", 0, true)]
+    [InlineData("Body Shape", "bodyShape", 0, true)] // sanitised
+    [InlineData("BodyShape", "BodyShape1", 1, true)] // first repeat
+    [InlineData("BodyShape", "BodyShape2", 2, true)] // second repeat
+    [InlineData("BodyShape", "BodyShape2", 1, false)] // wrong number for this repeat
+    [InlineData("BodyShape", "BodyShape1", 0, false)] // the first use is not numbered
+    [InlineData("BodyShape", "CapeShape1", 1, false)] // another name
+    public void RoundTripAcceptsOnlyTheImportersRenames(string source, string result, int repeat, bool expected)
+    {
+        Assert.Equal(expected, PoeGlbRoundTrip.IsImporterRename(source, result, repeat));
     }
 
     [Fact]

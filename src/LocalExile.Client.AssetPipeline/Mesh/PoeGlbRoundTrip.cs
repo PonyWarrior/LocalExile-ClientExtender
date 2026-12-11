@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Numerics;
 
 namespace LocalExile.Client.AssetPipeline.Mesh;
@@ -269,15 +270,17 @@ public static class PoeGlbRoundTrip
         }
 
         int materialLosses = 0, renamedShapes = 0;
-        // Some stock v1 files repeat a shape name; the importer numbers the repeats to keep names unique.
-        HashSet<string> repeatedNames = aShapes.GroupBy(x => x.Name, StringComparer.Ordinal).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.Ordinal);
+        // Some stock v1 files repeat a shape name; the importer numbers the k-th repeat "...Shape{k}" (MakeUniqueShapeName).
+        var seenKeys = new Dictionary<string, int>(StringComparer.Ordinal);
         for (int s = 0; s < aShapes.Count; s++)
         {
             PoeGlbShape sa = aShapes[s], sb = b.Shapes[s];
+            string key = ShapeNameKey(sa.Name);
+            int repeat = seenKeys.GetValueOrDefault(key);
+            seenKeys[key] = repeat + 1;
             if (sa.Name != sb.Name)
             {
-                if (ShapeNameKey(sa.Name) == ShapeNameKey(sb.Name)
-                    || (repeatedNames.Contains(sa.Name) && ShapeNameKey(sa.Name) == ShapeNameKey(sb.Name.TrimEnd("0123456789".ToCharArray()))))
+                if (IsImporterRename(sa.Name, sb.Name, repeat))
                 {
                     renamedShapes++;
                 }
@@ -324,6 +327,23 @@ public static class PoeGlbRoundTrip
     }
 
     /// <summary>The importers lower-case shape names, drop non-alphanumerics and add a "Shape" suffix; compare what survives.</summary>
+    /// <summary>
+    /// True when <paramref name="result"/> is what the importer makes of <paramref name="source"/>: the same name
+    /// lower-cased/sanitised, or for the <paramref name="repeat"/>-th earlier use of that name (1, 2, ...) the name
+    /// numbered with that count.
+    /// </summary>
+    internal static bool IsImporterRename(string source, string result, int repeat)
+    {
+        string key = ShapeNameKey(source);
+        if (key == ShapeNameKey(result))
+        {
+            return true;
+        }
+
+        string suffix = repeat.ToString(CultureInfo.InvariantCulture);
+        return repeat > 0 && result.EndsWith(suffix, StringComparison.Ordinal) && key == ShapeNameKey(result[..^suffix.Length]);
+    }
+
     private static string ShapeNameKey(string name)
     {
         string key = new(name.Where(char.IsAsciiLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
