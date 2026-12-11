@@ -205,6 +205,9 @@ public sealed class ControlEventLogTests
     [InlineData("""{"payloadBytes":true}""", "invalid_payload_bytes")]
     [InlineData("""{"capacity":50001}""", "invalid_capacity")]
     [InlineData("""{"entities":[]}""", "nothing_to_record")]
+    [InlineData("""{"off":1}""", "invalid_off")]
+    [InlineData("""{"off":false}""", "invalid_off")]
+    [InlineData("""{"off":"true"}""", "invalid_off")]
     public async Task BadArmRequestsAreRejectedAndLeaveTheRecorderAlone(string body, string error)
     {
         await WithServerAsync(async (bridge, _runtime, http) =>
@@ -218,6 +221,40 @@ public sealed class ControlEventLogTests
             Assert.True(log.GetProperty("armed").GetBoolean());
             Assert.Single(Events(log));
         });
+    }
+
+    [Fact]
+    public async Task NothingStaysSubscribedWhileDisarmed()
+    {
+        var bridge = new SimulatedNativeBridge();
+        using var runtime = new ClientHostRuntime(bridge);
+        runtime.Start();
+        var ctl = OverlayControlServer.Start(runtime, port: 0, explicitToken: new string('e', 40));
+        ControlEventRecorder rec = ctl.EventRecorder;
+        using (var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{ctl.Port}") })
+        {
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ctl.BearerToken);
+            Assert.Equal((false, false, false), rec.Subscriptions);
+
+            await PostAsync(http, """{"opcodes":[1]}""");
+            Assert.Equal((true, true, true), rec.Subscriptions);
+            await PostAsync(http, """{"off":true}""");
+            Assert.Equal((false, false, false), rec.Subscriptions);
+
+            await PostAsync(http, """{"entities":[],"opcodes":[1]}""");
+            Assert.Equal((false, false, true), rec.Subscriptions);
+            await PostAsync(http, """{"entities":["remove"]}""");
+            Assert.Equal((false, true, false), rec.Subscriptions);
+        }
+
+        ctl.Dispose();
+        Assert.Equal((false, false, false), rec.Subscriptions);
+
+        // A request still being handled when the server stops must not subscribe again.
+        Assert.Null(ControlEventRecorder.TryParse(JsonDocument.Parse("{}").RootElement, out ControlEventRecorder.Settings? settings));
+        Assert.Null(rec.Arm(settings!));
+        Assert.Equal((false, false, false), rec.Subscriptions);
+        bridge.SimulateEntityLifecycle(1, true, Snap(1, "A"));
     }
 
     [Fact]

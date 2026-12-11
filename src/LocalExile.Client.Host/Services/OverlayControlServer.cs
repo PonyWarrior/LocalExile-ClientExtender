@@ -41,6 +41,8 @@ public sealed class OverlayControlServer : IDisposable
     private readonly IDisposable _chatSubscription = NoopDisposable.Instance;
     private readonly Queue<ChatLogEntry> _chatLog = new();
     private readonly ControlEventRecorder _events;
+
+    internal ControlEventRecorder EventRecorder => _events;
     private long _chatSeq;
     private int _activeWorkers;
     private int _disposed;
@@ -1373,8 +1375,14 @@ public sealed class OverlayControlServer : IDisposable
     {
         using JsonDocument doc = ParseJsonBody(body);
         JsonElement r = doc.RootElement;
-        if (r.TryGetProperty("off", out JsonElement oe) && oe.ValueKind == JsonValueKind.True)
+        if (r.TryGetProperty("off", out JsonElement oe))
         {
+            // Only `true` is meaningful; anything else would otherwise fall through and re-arm (clearing the log).
+            if (oe.ValueKind != JsonValueKind.True)
+            {
+                return (400, "Bad Request", """{"error":"invalid_off"}""");
+            }
+
             _events.Disarm();
             return (200, "OK", """{"ok":true,"armed":false}""");
         }
@@ -1385,7 +1393,11 @@ public sealed class OverlayControlServer : IDisposable
             return (400, "Bad Request", WriteJson(w => { w.WriteStartObject(); w.WriteString("error", error); w.WriteEndObject(); }));
         }
 
-        long generation = _events.Arm(settings!);
+        if (_events.Arm(settings!) is not { } generation)
+        {
+            return (503, "Service Unavailable", """{"ok":false,"error":"shutting_down"}""");
+        }
+
         return (200, "OK", WriteJson(w =>
         {
             w.WriteStartObject();

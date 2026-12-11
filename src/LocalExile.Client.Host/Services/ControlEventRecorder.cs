@@ -29,6 +29,7 @@ internal sealed class ControlEventRecorder : IDisposable
     private long _seq;
     private long _dropped;
     private long _generation;
+    private bool _disposed;
 
     public ControlEventRecorder(ClientHostRuntime runtime) => _runtime = runtime;
 
@@ -130,12 +131,16 @@ internal sealed class ControlEventRecorder : IDisposable
         return null;
     }
 
-    /// <summary>Clears the log and starts recording with <paramref name="settings"/>; returns the new generation.</summary>
-    public long Arm(Settings settings)
+    /// <summary>
+    /// Clears the log and starts recording with <paramref name="settings"/>; returns the new generation, or null once
+    /// the recorder is disposed (a request still in flight while the control server stops must not subscribe again).
+    /// </summary>
+    public long? Arm(Settings settings)
     {
         // Subscriptions happen outside _gate: the callbacks take _gate, and the services take their own locks.
         lock (_armGate)
         {
+            if (_disposed) return null;
             long generation;
             lock (_gate)
             {
@@ -162,7 +167,11 @@ internal sealed class ControlEventRecorder : IDisposable
 
             if (settings.Opcodes.Count > 0)
             {
-                _packetSub = _runtime.PacketObserver.ObservePackets(settings.PacketFlags, p => OnPacket(p, generation));
+                _packetSub = _runtime.PacketObserver.ObservePackets(settings.PacketFlags, p =>
+                {
+                    // Every packet in the direction comes here on the game thread; skip the lock for unlisted opcodes.
+                    if (settings.Opcodes.Contains(p.Opcode)) OnPacket(p, generation);
+                });
             }
 
             return generation;
@@ -180,6 +189,18 @@ internal sealed class ControlEventRecorder : IDisposable
             }
 
             UnsubscribeLocked();
+        }
+    }
+
+    /// <summary>Which subscriptions are live (for tests: nothing may stay subscribed while disarmed).</summary>
+    internal (bool Spawns, bool Removals, bool Packets) Subscriptions
+    {
+        get
+        {
+            lock (_armGate)
+            {
+                return (_spawnHandler is not null, _removeHandler is not null, _packetSub is not null);
+            }
         }
     }
 
@@ -210,7 +231,7 @@ internal sealed class ControlEventRecorder : IDisposable
         long now = Stopwatch.GetTimestamp();
         lock (_gate)
         {
-            if (_settings is not { } s || generation != _generation || !s.Opcodes.Contains(p.Opcode)) return;
+            if (_settings is not { } s || generation != _generation) return;
             byte[]? payload = s.PayloadBytes > 0 ? p.Payload.Span[..Math.Min(s.PayloadBytes, p.Payload.Length)].ToArray() : null;
             string dir = p.Direction == PacketDirection.ClientToServer ? "c2s" : "s2c";
             AddLocked(now, "packet", 0, null, 0, 0, dir, p.Opcode, p.Payload.Length, payload);
@@ -286,5 +307,13 @@ internal sealed class ControlEventRecorder : IDisposable
         w.WriteEndObject();
     }
 
-    public void Dispose() => Disarm();
+    public void Dispose()
+    {
+        lock (_armGate)
+        {
+            _disposed = true;
+        }
+
+        Disarm();
+    }
 }
