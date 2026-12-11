@@ -7,9 +7,9 @@
 
 #include <algorithm>
 #include <atomic>
-#include <limits>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 #if defined(_WIN32)
@@ -353,7 +353,9 @@ bool LiveAudioManager::capture_game_studio_system(void* exe_module, uintptr_t lo
             HMODULE self = nullptr;
             GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
                                reinterpret_cast<LPCWSTR>(wrapper), &self);
-            return store_import_slot(slot, wrapper);
+            if (store_import_slot(slot, wrapper)) return true;
+            g_studio_update_slot.store(nullptr, std::memory_order_release); // not captured after all
+            return false;
         }
     }
     return false;
@@ -441,7 +443,7 @@ void LiveAudioManager::apply_game_volume_locked() {
     if (!fmod_system_ || !g_fmod.System_GetMasterChannelGroup || !g_fmod.ChannelGroup_SetVolume) return;
     const float volume = game_sfx_volume();
     if (!warned_studio_api_missing_ && g_studio_api_looked_up.load(std::memory_order_acquire) &&
-        !g_studio_get_vca.load(std::memory_order_acquire)) {
+        (!g_studio_get_vca.load(std::memory_order_acquire) || !g_studio_vca_get_volume.load(std::memory_order_acquire))) {
         warned_studio_api_missing_ = true;
         logger_logf("WARN", "[AUDIO] Mod sounds cannot follow the game's volume: fmodstudio.dll has no "
                             "FMOD_Studio_System_GetVCA/FMOD_Studio_VCA_GetVolume");
