@@ -23,8 +23,9 @@ Changing only some materials of a skin works too: `<ShapeName> = "<material>.mat
 
 ## Adding a sound
 
-A child `.ao` can also add sounds to the stock clips. A `SoundEvents` block inside `client { }` adds its events to
-the ones the stock `.ao` already has, so the stock sounds keep playing too:
+A child `.ao` can also add sounds to the stock clips. A `SoundEvents` block inside `client { }` adds its events to the
+ones the stock `.ao` already has, so the stock sounds keep playing too. The shipped `CheckerCorpse.ao` does not include
+one; to try it, add this after `SkinMesh` inside `client { }`:
 
 ```
 	SoundEvents
@@ -33,23 +34,27 @@ the ones the stock `.ao` already has, so the stock sounds keep playing too:
 			{
 				"name": "death",
 				"events": [
-					{ "type": "SoundEventType", "time": 0.05, "bone_name": "jnt_head",
-					  "filename": "Audio/Sound Effects/MonsterSounds/AbyssTwo/Fodders/Palewalkers/Vocals/Aggro" }
+					{ "type": "SoundEventType", "time": 0.05, "filename": "Audio/Sound Effects/MonsterSounds/AbyssTwo/Fodders/Palewalkers/Vocals/Aggro", "bone_name": "jnt_head" }
 				]
 			}
 		]'
 	}
 ```
 
-- `name` is a clip of the stock rig. The stock `.ao` and `.act` list them: for this zombie they include `attack`,
-  `death`, `flinch` and `walk`.
-- `time` is in seconds from the start of the clip, and `bone_name` is the rig bone the sound plays at.
-- `filename` must be a sound the game already has, so copy it from a stock `.ao`. The game's sound effects live in its
-  FMOD banks (`FMOD/Desktop/*.bank`), not in loose files. A new name is silent: the client's FMOD lookup fails
-  (`ERR_EVENT_NOTFOUND`) and the clip plays without it. This is also true for a name ending in `.ogg` when the mod
-  ships that `.ogg`: the file is never read.
-- The block is JSON inside a string. A JSON error brings up a client exception window when the monster
-  loads, for example `"Metadata/Monsters/Mods/checker-corpse/CheckerCorpse@1": Missing a name for object member.`
+- `name` is a clip of the stock rig. The stock `.act` names them (`idle`, `attack`, `flinch`, `walk`, `death` and
+  `bite` for this zombie), and the stock `.ao` also uses `death_dismember`.
+- `time` is the point in the clip where the sound starts (stock values look like seconds; they go past 1.0).
+- `bone_name` is the rig bone the sound plays at. It is optional: some stock events leave it out. Stock events also set
+  `volume`, `priority` and `min_pitch`/`max_pitch`; copy them from the `.ao` you take the name from.
+- `filename` must be a sound the game already has. Copy it from any monster's `.ao`, not only the parent's (this one is
+  the Pale Walker's `Aggro`), exactly as written there, including any `.ogg` or `$(#)`: the game looks the whole
+  string up as an FMOD event. List the monster `.ao` files with
+  `inspect bundles2 <Client> --prefix Metadata/Monsters/` (getting-started step 6).
+- The game's sound effects live in its FMOD banks (`FMOD/Desktop/*.bank`), not in loose files. A name that is not
+  already in the banks is silent, with or without `.ogg`: the client's FMOD lookup fails (`ERR_EVENT_NOTFOUND`) and
+  the clip plays without it. This holds even if the mod ships an `.ogg` file of that name: the file is never read.
+- The block is JSON inside a string. A JSON error brings up a client exception window when the monster loads, for
+  example `"Metadata/Monsters/Mods/checker-corpse/CheckerCorpse@1": Missing a name for object member.`
 
 ## Build and install
 
@@ -84,8 +89,9 @@ Needs a server with `MonsterCatalog.Variety.TimingFrom` and `ContentRowMap`.
 
 ## Limits
 
-- The rig, animations and effects are the stock monster's: this re-skins, it does not add a skeleton. A mod can add
-  sounds that the game already has (see "Adding a sound"), but not new ones.
+- The rig, animations and effects are the stock monster's: this re-skins, it does not add a skeleton. The `.ao` can
+  add sounds that the game already has (see "Adding a sound"), but a `SoundEvents` entry cannot play a new one; a
+  mod's own `.ogg` needs a client DLL that plays it through `IAudioService` (see the content guide).
 - Another mod that appends to `MonsterVarieties` can move the row. The server half reads the row map when it loads, so
   reload it (save its file or restart the server) after every client re-merge.
 - Change the texture or mesh by replacing files under `client/` and reinstalling the mod (or re-copying `client/`); the
