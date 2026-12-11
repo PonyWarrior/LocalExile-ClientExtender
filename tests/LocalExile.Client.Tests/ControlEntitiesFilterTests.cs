@@ -138,12 +138,35 @@ public sealed class ControlEntitiesFilterTests
 
         (_, JsonElement json) = await GetAsync(http, "/entities?limit=999999");
         Assert.Equal(4096, json.GetProperty("count").GetInt32());
+
+        (_, JsonElement huge) = await GetAsync(http, "/entities?limit=99999999999");
+        Assert.Equal(4096, huge.GetProperty("count").GetInt32());
+    });
+
+    [Fact]
+    public Task PrefixIsAppliedBeforeTheLimit() => WithServerAsync(async (bridge, http) =>
+    {
+        for (uint i = 1; i <= 300; i++)
+        {
+            Add(bridge, i, "Metadata/Terrain/Doodad");
+        }
+
+        for (uint i = 1001; i <= 1005; i++)
+        {
+            Add(bridge, i, "Metadata/Projectiles/Fireball");
+        }
+
+        (_, JsonElement json) = await GetAsync(http, "/entities?prefix=Metadata/Projectiles/&limit=2");
+        Assert.Equal(2, json.GetProperty("count").GetInt32());
+        Assert.All(json.GetProperty("entities").EnumerateArray(),
+            e => Assert.Equal("Metadata/Projectiles/Fireball", e.GetProperty("path").GetString()));
     });
 
     [Theory]
     [InlineData("/entities?prefix=")]
     [InlineData("/entities?prefix")]
-    public Task EmptyPrefixIsRejected(string path) => WithServerAsync(async (bridge, http) =>
+    [InlineData("/entities?prefix=Metadata%00x")]
+    public Task EmptyOrNulPrefixIsRejected(string path) => WithServerAsync(async (bridge, http) =>
     {
         Add(bridge, 1, "Metadata/Terrain/Doodad");
         (HttpStatusCode status, JsonElement json) = await GetAsync(http, path);

@@ -668,12 +668,14 @@ public sealed class OverlayControlServer : IDisposable
     private async Task<(int Status, string Reason, string Body)> HandleEntitiesGetAsync(string query, CancellationToken ct)
     {
         string? prefix = GetQueryString(query, "prefix");
-        if (prefix is not null && (prefix.Length == 0 || Encoding.UTF8.GetByteCount(prefix) > EntitiesPrefixMaxBytes))
+        if (prefix is not null &&
+            (prefix.Length == 0 || prefix.Contains('\0') || Encoding.UTF8.GetByteCount(prefix) > EntitiesPrefixMaxBytes))
         {
             return (400, "Bad Request", """{"error":"invalid_prefix"}""");
         }
 
-        int limit = Math.Clamp(ParseIntQuery(query, "limit", EntitiesDefaultLimit), 1, EntitiesMaxLimit);
+        // Parsed as long so a huge limit still means "as many as allowed" instead of falling back to the default.
+        int limit = (int)Math.Clamp(ParseLongQuery(query, "limit", EntitiesDefaultLimit), 1, EntitiesMaxLimit);
         var worldQuery = new WorldEntityQuery(MetadataPrefix: prefix, MaxResults: limit);
         return (200, "OK", await OnGameThreadAsync(() => BuildEntitiesJson(worldQuery), ct).ConfigureAwait(false));
     }
