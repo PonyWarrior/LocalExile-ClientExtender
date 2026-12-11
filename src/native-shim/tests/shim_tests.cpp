@@ -8110,7 +8110,6 @@ int32_t NM_CALL fake_studio_update(void* self) {
     g_update_self = self;
     return g_update_rc;
 }
-// Stands in for the delay-load thunk: binds the slot to the export, then calls it.
 void* g_chained_next = nullptr;
 int g_chained_calls = 0;
 // Another mod's hook installed on top of ours: it calls what it found in the slot (our wrapper).
@@ -8118,6 +8117,7 @@ int32_t NM_CALL fake_other_hook(void* self) {
     ++g_chained_calls;
     return reinterpret_cast<int32_t(NM_CALL*)(void*)>(g_chained_next)(self);
 }
+// Stands in for the delay-load thunk: binds the slot to the export, then calls it.
 int32_t NM_CALL fake_thunk(void* self) {
     ++g_thunk_calls;
     *g_thunk_slot = reinterpret_cast<void*>(&fake_studio_update);
