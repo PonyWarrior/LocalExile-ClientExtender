@@ -209,6 +209,7 @@ public sealed class ControlEventLogTests
     [InlineData("""{"off":false}""", "invalid_off")]
     [InlineData("""{"off":"true"}""", "invalid_off")]
     [InlineData("""{"prefixes":["\ud800"]}""", "invalid_json")]
+    [InlineData("""{"\ud800":1}""", "invalid_json")]
     public async Task BadArmRequestsAreRejectedAndLeaveTheRecorderAlone(string body, string error)
     {
         await WithServerAsync(async (bridge, _runtime, http) =>

@@ -1375,7 +1375,19 @@ public sealed class OverlayControlServer : IDisposable
     {
         using JsonDocument doc = ParseJsonBody(body);
         JsonElement r = doc.RootElement;
-        if (r.TryGetProperty("off", out JsonElement oe))
+        bool hasOff;
+        JsonElement oe;
+        try
+        {
+            hasOff = r.TryGetProperty("off", out oe);
+        }
+        catch (InvalidOperationException)
+        {
+            // Valid JSON whose property name cannot be read as UTF-16 (a lone surrogate escape) is still a bad body.
+            return (400, "Bad Request", """{"error":"invalid_json"}""");
+        }
+
+        if (hasOff)
         {
             // Only `true` is meaningful; anything else would otherwise fall through and re-arm (clearing the log).
             if (oe.ValueKind != JsonValueKind.True)
