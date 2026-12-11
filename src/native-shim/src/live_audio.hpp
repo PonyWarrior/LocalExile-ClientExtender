@@ -82,6 +82,17 @@ public:
 
     nm_status_t get_effective_volume(int32_t channel_handle, float* out_volume);
 
+    // Points the exe's delay-load import of FMOD Studio's System::update at a wrapper that remembers the game's
+    // Studio system, so mod sounds can follow the game's volume sliders. True when a slot holds the wrapper.
+    static bool  capture_game_studio_system(void* exe_module) noexcept;
+    static void* game_studio_system() noexcept;
+
+    using StudioGetVcaFn       = int32_t(NM_CALL*)(void* studio_system, const char* path, void** out_vca);
+    using StudioVcaGetVolumeFn = int32_t(NM_CALL*)(void* vca, float* out_volume, float* out_final_volume);
+    // Final volume (0..1) of the game's VCA at path, or 1 when it cannot be read.
+    static float read_vca_final_volume(void* studio_system, const char* path,
+                                       StudioGetVcaFn get_vca, StudioVcaGetVolumeFn get_volume) noexcept;
+
     void tick_update();
     void reset();
 
@@ -107,6 +118,7 @@ private:
     bool ensure_fmod_ready_locked();
     void release_fmod_locked();
     void update_fallback_3d_volumes_locked();
+    void apply_game_volume_locked();
 
     std::mutex                             mutex_;
     std::string                            dll_dir_;
@@ -125,6 +137,7 @@ private:
     bool  fmod_init_attempted_ = false;
     bool  fmod_nosound_ = false;
     bool  fmod_3d_ready_ = false;
+    float applied_game_volume_ = 1.0f;
 #endif
 };
 

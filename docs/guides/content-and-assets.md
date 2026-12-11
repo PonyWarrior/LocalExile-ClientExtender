@@ -225,6 +225,8 @@ audio.SetChannelPosition(spatial, newX, newY, newZ, maxDistance: 900f);
 int sfx = audio.PlayEvent("event:/UI/ButtonClick", volume: 1.0f);
 ```
 
+Mod `.ogg` sounds follow the game's volume: their volume is multiplied by the game's sound-effect slider times its master slider (`vca:/SoundEffect`), read every frame, so a player who turns sound effects down or off turns mod sounds down too. `PlayEvent` plays a game event through the game's own audio, which already follows the sliders.
+
 ---
 
 ## 3. Multi-Mod Declarative `.datpatch.json`, `spritePatches` & `textPatches` (`1.0.0` → `1.6.0`)
