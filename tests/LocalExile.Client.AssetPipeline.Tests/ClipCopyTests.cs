@@ -90,6 +90,18 @@ public sealed class ClipCopyTests
     }
 
     [Fact]
+    public void AmdReadRejectsVersionZeroAndCutsALongFirstLine()
+    {
+        var zero = Assert.Throws<InvalidDataException>(() => PoeAmdFile.Read(AmdBytes("version 0", "0", "")));
+        Assert.Contains("N from 1 to 5", zero.Message, StringComparison.Ordinal);
+
+        string longLine = "version " + new string('7', 60);
+        var cut = Assert.Throws<InvalidDataException>(() => PoeAmdFile.Read(AmdBytes(longLine, "0", "")));
+        Assert.Contains(longLine[..40] + "...", cut.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(longLine, cut.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void AmdReadRejectsLfLineEnds()
     {
         byte[] lf = new UnicodeEncoding(false, false).GetBytes(string.Join("\n", AmdLines));
