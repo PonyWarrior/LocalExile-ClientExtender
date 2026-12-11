@@ -371,11 +371,13 @@ public static class GlbToSmdConverter
 
     private static void RequireVirtualPath(string? path, string extension, string name, string paramName)
     {
-        if (path!.Contains(':', StringComparison.Ordinal) || path.StartsWith('/') || path.StartsWith('\\')
+        // The path is written into the .ao as it is, so only the game's own form is accepted (the CLI turns '\' into '/').
+        if (path!.Contains(':', StringComparison.Ordinal) || path.Contains('\\', StringComparison.Ordinal) || path.StartsWith('/')
+            || path != path.Trim() || path.Split('/').Any(part => part is ".." or "." or "")
             || !path.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
         {
             throw new ArgumentException(
-                $"{name} must be a game path such as Art/Models/MONSTERS/X/Rig{extension} (relative, no drive, ending in {extension}); got '{path}'.",
+                $"{name} must be a game path such as Art/Models/MONSTERS/X/Rig{extension} (relative, '/' separators, no drive, no '.' or '..' parts, ending in {extension}); got '{path}'.",
                 paramName);
         }
     }
