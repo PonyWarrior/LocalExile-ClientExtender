@@ -75,6 +75,16 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
   convert-glb-smd --in /path/to/creature.glb --out dist/my-assets --name MyCreature \
   --art-base Art/Models/Mods/MyMod --meta-base Metadata/Monsters/Mods/MyMod --fps 30 --span 96
 
+# 1c'. Edited stock mesh kept on the stock rig: --bind-to <stock rig.ast> writes only the mesh (.smd, .sm, .mat, .ao)
+#     and points the .ao at the stock rig (--bind-ast-path, its .amd next to it), so the monster keeps every stock
+#     animation. Each glTF joint must have a stock bone of the same name, the same parent
+#     and the same rest pose (1e-3); vertex weights are renumbered to the stock bone indices. Export the stock mesh with
+#     export-glb, edit only the mesh in Blender (don't move, add or rename bones), and convert without --span/--center.
+dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
+  convert-glb-smd --in edited-zombie.glb --out dist/my-assets --name MyZombie \
+  --art-base Art/Models/Mods/MyMod --meta-base Metadata/Monsters/Mods/MyMod \
+  --bind-to extracted/Art/Models/MONSTERS/Zombie/rig.ast --bind-ast-path Art/Models/MONSTERS/Zombie/rig.ast
+
 # 1d. Binary round-trip inspector for stock or generated .fmt, .smd, and .ast (v7..v12) files
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
   inspect-mesh --in dist/my-assets/Art/Models/Mods/MyMod/MyProp.fmt --header dist/my-assets/Art/Models/Mods/MyMod/MyProp.fmt.header

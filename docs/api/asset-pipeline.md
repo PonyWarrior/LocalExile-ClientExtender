@@ -2309,6 +2309,9 @@ public sealed record PoeSmdMeshOptions
 | `public bool CenterBase { get; init; }` | — |
 | `public bool EmitAoWrapper { get; init; }` | — |
 | `public bool DoubleSidedAlphaBackFaces { get; init; }` | — |
+| `public AstSkeleton? BindSkeleton { get; init; }` | A stock skeleton to bind the mesh to (for example a stock `.ast` read with `Read` and `skipTracks: true`), so an edited stock mesh keeps the stock animations. When set, each glTF joint is matched to the stock bone of the same name, which must have the same parent and the same bind pose (within `BindTolerance`); no `.ast`/`.amd` is written and the `.ao` points at `BindAstPath` and `BindAmdPath`. Cannot be combined with `TargetLongestHorizontalSpan` or `CenterBase`, which would move the mesh off the skeleton. |
+| `public string? BindAstPath { get; init; }` | Virtual path of the stock `.ast` given in `BindSkeleton` (required with it). |
+| `public string? BindAmdPath { get; init; }` | Virtual path of the stock `.amd` that goes with `BindAstPath` (required with it). |
 
 ---
 
