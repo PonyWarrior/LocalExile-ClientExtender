@@ -137,6 +137,18 @@ public sealed class ClipCopyTests
         Assert.Equal([""], doc.TailLines);
     }
 
+    [Theory]
+    [InlineData("version 3|0|")]
+    [InlineData("version 3|0|foo|")]
+    [InlineData("version 5|0|x|BoneGroups 1|\"arm\"|1|arm|")]
+    public void AnAmdWithoutClipsRoundTrips(string text)
+    {
+        byte[] bytes = AmdBytes(text.Split('|'));
+        AmdDocument doc = PoeAmdFile.Read(bytes);
+        Assert.Empty(doc.Clips);
+        Assert.Equal(bytes, PoeAmdFile.Write(doc));
+    }
+
     [Fact]
     public void AmdReadSkipsAByteOrderMark()
     {

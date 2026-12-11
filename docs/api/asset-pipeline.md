@@ -2387,7 +2387,7 @@ public sealed record AmdEvent(string Name, int Ms, string Position)
 |---|---|
 | `string Name` | The event name without quotes. |
 | `int Ms` | The event time in milliseconds from the clip start. |
-| `string Position` | The event's position line as written (usually `"x y z"`). |
+| `string Position` | The event's position line without its indent (usually `"x y z"`). |
 
 ---
 

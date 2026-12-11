@@ -7,7 +7,7 @@ namespace LocalExile.Client.AssetPipeline.Mesh;
 /// <summary>One timed event of an <c>.amd</c> clip, for example <c>"contact"</c> at 966 ms.</summary>
 /// <param name="Name">The event name without quotes.</param>
 /// <param name="Ms">The event time in milliseconds from the clip start.</param>
-/// <param name="Position">The event's position line as written (usually <c>"x y z"</c>).</param>
+/// <param name="Position">The event's position line without its indent (usually <c>"x y z"</c>).</param>
 public sealed record AmdEvent(string Name, int Ms, string Position);
 
 /// <summary>One clip of an <c>.amd</c> file.</summary>
@@ -140,7 +140,7 @@ public static class PoeAmdFile
 
         // The final CRLF (and any blank lines after the last clip's events) belong to the tail, not to the last clip,
         // so a clip appended later goes before them and the file still ends with CRLF.
-        string[] tail = lines[end..];
+        string[] tail = clips.Count == 0 ? lines[2..] : lines[end..];
         if (tail.Length == 0 && clips.Count > 0)
         {
             AmdClip lastClip = clips[^1];
