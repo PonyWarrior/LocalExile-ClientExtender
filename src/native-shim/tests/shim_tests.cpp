@@ -8111,6 +8111,13 @@ int32_t NM_CALL fake_studio_update(void* self) {
     return g_update_rc;
 }
 // Stands in for the delay-load thunk: binds the slot to the export, then calls it.
+void* g_chained_next = nullptr;
+int g_chained_calls = 0;
+// Another mod's hook installed on top of ours: it calls what it found in the slot (our wrapper).
+int32_t NM_CALL fake_other_hook(void* self) {
+    ++g_chained_calls;
+    return reinterpret_cast<int32_t(NM_CALL*)(void*)>(g_chained_next)(self);
+}
 int32_t NM_CALL fake_thunk(void* self) {
     ++g_thunk_calls;
     *g_thunk_slot = reinterpret_cast<void*>(&fake_studio_update);
@@ -8254,6 +8261,16 @@ int test_audio_follows_game_volume() {
     t::g_volume_rc = 30; // a failed read keeps the last value
     CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.5f);
     t::g_volume_rc = 0;
+
+    // Another hook chains onto the wrapper; capturing again leaves it alone instead of forwarding to it.
+    t::g_chained_next = wrapper;
+    slots[2] = reinterpret_cast<void*>(&t::fake_other_hook);
+    CHECK(LiveAudioManager::capture_game_studio_system(img));
+    CHECK(slots[2] == reinterpret_cast<void*>(&t::fake_other_hook));
+    t::g_update_self = nullptr;
+    CHECK(update(&game_studio) == 0);
+    CHECK(t::g_chained_calls == 1 && t::g_update_self == &game_studio);
+    slots[2] = wrapper;
 
     // Slot still on the delay-load thunk: called once, it binds the slot, and the wrapper takes the slot back.
     LiveAudioManager::reset_game_studio_capture_for_tests();

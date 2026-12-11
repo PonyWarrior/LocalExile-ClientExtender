@@ -153,6 +153,7 @@ private:
     bool  fmod_3d_ready_ = false;
     float applied_game_volume_ = 1.0f;
     float logged_game_volume_ = 1.0f;
+    bool warned_studio_api_missing_ = false;
 #endif
 };
 
