@@ -178,6 +178,90 @@ public sealed class GlbSmdBindStockRigTests
         Assert.Throws<ArgumentException>(() => GlbToSmdConverter.Convert(scene, Options(Stock()) with { TargetLongestHorizontalSpan = 2f }));
     }
 
+    [Theory]
+    [InlineData("C:/game/Art/Models/MONSTERS/Test/Rig.ast", StockAmd)]
+    [InlineData("/Art/Models/MONSTERS/Test/Rig.ast", StockAmd)]
+    [InlineData("Art/Models/MONSTERS/Test/Rig.smd", StockAmd)]
+    [InlineData(StockAst, "Art/Models/MONSTERS/Test/Rig.ast")]
+    public void BindPathsMustBeRelativeGamePathsWithTheRightExtension(string ast, string amd)
+    {
+        var ex = Assert.Throws<ArgumentException>(() => GlbToSmdConverter.Convert(ExportedQuad(), Options(Stock()) with { BindAstPath = ast, BindAmdPath = amd }));
+        Assert.Contains("game path", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AStockRigWithTwoBonesOfTheSameNameIsRejected()
+    {
+        AstSkeleton stock = Stock() with { Bones = [.. Stock().Bones, new AstBone("tip", 0, TipBind)] };
+        var ex = Assert.Throws<InvalidDataException>(() => GlbToSmdConverter.Convert(ExportedQuad(), Options(stock)));
+        Assert.Contains("more than one bone named 'tip'", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AMovedRootIsRejected()
+    {
+        AstBone[] bones = [.. Stock().Bones];
+        bones[0] = new AstBone("root", -1, Matrix4x4.CreateTranslation(0f, 0f, 1f));
+        var ex = Assert.Throws<InvalidDataException>(() => GlbToSmdConverter.Convert(ExportedQuad(), Options(Stock() with { Bones = bones })));
+        Assert.Contains("Joint 'root' bind pose", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AGlbRootThatIsNotTheStockRootIsRejected()
+    {
+        AstSkeleton stock = Stock() with
+        {
+            Bones =
+            [
+                new AstBone("world", -1, Matrix4x4.Identity),
+                new AstBone("root", 0, Matrix4x4.Identity),
+                new AstBone("tip", 1, TipBind),
+            ],
+        };
+        var ex = Assert.Throws<InvalidDataException>(() => GlbToSmdConverter.Convert(ExportedQuad(), Options(stock)));
+        Assert.Contains("Joint 'root' has parent '(none)' but the stock bone has parent 'world'", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CliBindsToTheStockRigAndChecksItsOptions()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "lece-bind-cli-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string glb = Path.Combine(dir, "edited.glb");
+            string ast = Path.Combine(dir, "Rig.ast");
+            AstSkeleton stock = Stock();
+            File.WriteAllBytes(glb, PoeToGlbExporter.Export(
+                PoeGlbMeshInput.FromSmd(PoeSmdWriter.Read(PoeSmdWriter.Write(QuadVertices, [0, 1, 2, 0, 2, 3], [new PoeShapeRange("bodyShape", 0, 6)]).SmdBytes), [null]),
+                new AstSkeleton(PoeAstWriter.AstVersion, [new AstBone("root", -1, Matrix4x4.Identity), new AstBone("tip", 0, TipBind)], [Clip("wave", 1)])).Glb);
+            File.WriteAllBytes(ast, PoeAstWriter.WriteV7(stock.Bones, stock.Animations));
+            string[] Args(string outDir, params string[] extra) =>
+                ["convert-glb-smd", "--in", glb, "--out", Path.Combine(dir, outDir), "--name", "quad",
+                 "--art-base", "Art/Models/Mods/EditedQuad", "--meta-base", "Metadata/Monsters/Mods/EditedQuad", .. extra];
+
+            Assert.Equal(2, LocalExile.Client.AssetPipeline.Program.Main(Args("a", "--bind-to", ast)));
+            Assert.Equal(2, LocalExile.Client.AssetPipeline.Program.Main(Args("b", "--bind-ast-path", StockAst)));
+            Assert.Equal(2, LocalExile.Client.AssetPipeline.Program.Main(Args("c", "--bind-to", ast, "--bind-ast-path", StockAst, "--span", "50")));
+            Assert.Equal(2, LocalExile.Client.AssetPipeline.Program.Main(Args("d", "--bind-to", Path.Combine(dir, "missing.ast"), "--bind-ast-path", StockAst)));
+
+            Assert.Equal(0, LocalExile.Client.AssetPipeline.Program.Main(Args("ok", "--bind-to", ast, "--bind-ast-path", @"Art\Models\MONSTERS\Test\Rig.ast")));
+            string[] aos = Directory.GetFiles(Path.Combine(dir, "ok"), "*.ao", SearchOption.AllDirectories);
+            string ao = Encoding.Unicode.GetString(File.ReadAllBytes(Assert.Single(aos)));
+            Assert.Contains(StockAst, ao, StringComparison.Ordinal);
+            Assert.Contains(StockAmd, ao, StringComparison.Ordinal);
+            Assert.Empty(Directory.GetFiles(Path.Combine(dir, "ok"), "*.ast", SearchOption.AllDirectories));
+
+            Assert.Equal(0, LocalExile.Client.AssetPipeline.Program.Main(Args("amd", "--bind-to", ast, "--bind-ast-path", StockAst, "--bind-amd-path", "Art/Models/MONSTERS/Test/Other.amd")));
+            ao = Encoding.Unicode.GetString(File.ReadAllBytes(Assert.Single(Directory.GetFiles(Path.Combine(dir, "amd"), "*.ao", SearchOption.AllDirectories))));
+            Assert.Contains("Art/Models/MONSTERS/Test/Other.amd", ao, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
     [Fact]
     public void AStockRigWithMoreThan256BonesIsRejected()
     {

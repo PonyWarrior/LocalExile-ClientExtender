@@ -28,13 +28,14 @@ public sealed record PoeSmdMeshOptions
     /// same bind pose (within <see cref="PoeGlbRoundTrip.BindTolerance"/>); no <c>.ast</c>/<c>.amd</c> is written and the
     /// <c>.ao</c> points at <see cref="BindAstPath"/> and <see cref="BindAmdPath"/>. Cannot be combined with
     /// <see cref="TargetLongestHorizontalSpan"/> or <see cref="CenterBase"/>, which would move the mesh off the skeleton.
+    /// The GLB's own animations are ignored: the monster keeps the stock clips.
     /// </summary>
     public AstSkeleton? BindSkeleton { get; init; }
 
-    /// <summary>Virtual path of the stock <c>.ast</c> given in <see cref="BindSkeleton"/> (required with it).</summary>
+    /// <summary>Game path of the stock <c>.ast</c> given in <see cref="BindSkeleton"/> (required with it; relative, ending in <c>.ast</c>).</summary>
     public string? BindAstPath { get; init; }
 
-    /// <summary>Virtual path of the stock <c>.amd</c> that goes with <see cref="BindAstPath"/> (required with it).</summary>
+    /// <summary>Game path of the stock <c>.amd</c> that goes with <see cref="BindAstPath"/> (required with it; relative, ending in <c>.amd</c>).</summary>
     public string? BindAmdPath { get; init; }
 }
 
@@ -90,6 +91,9 @@ public static class GlbToSmdConverter
                     "TargetLongestHorizontalSpan and CenterBase cannot be used with BindSkeleton: scaling or centring the mesh would move it off the stock skeleton.",
                     nameof(options));
             }
+
+            RequireVirtualPath(options.BindAstPath, ".ast", nameof(options.BindAstPath), nameof(options));
+            RequireVirtualPath(options.BindAmdPath, ".amd", nameof(options.BindAmdPath), nameof(options));
         }
 
         string artBase = options.ArtBasePath.TrimEnd('/');
@@ -101,7 +105,8 @@ public static class GlbToSmdConverter
             options.TargetLongestHorizontalSpan,
             options.CenterBase);
 
-        GlbAstConversionResult astResult = GlbToAstConverter.Convert(scene, new GlbToAstOptions
+        // Bound to a stock rig, only the skin's bones are used: the GLB's own animations are not converted.
+        GlbAstConversionResult astResult = GlbToAstConverter.Convert(bindTo is null ? scene : scene with { Animations = [] }, new GlbToAstOptions
         {
             SkinIndex = options.SkinIndex,
             DefaultFps = options.AnimationFps,
@@ -318,10 +323,17 @@ public static class GlbToSmdConverter
             throw new InvalidDataException($"The stock skeleton has {stock.Bones.Count} bones; vertex weights can index at most 256.");
         }
 
+        // Joint names come from the importer (PoeMeshHelpers.SanitizeAsciiName), so stock names are cleaned the same way.
         var stockIndex = new Dictionary<string, int>(StringComparer.Ordinal);
+        string[] stockNames = new string[stock.Bones.Count];
         for (int i = 0; i < stock.Bones.Count; i++)
         {
-            stockIndex.TryAdd(stock.Bones[i].Name, i);
+            stockNames[i] = PoeMeshHelpers.SanitizeAsciiName(stock.Bones[i].Name, $"bone_{i}");
+            if (!stockIndex.TryAdd(stockNames[i], i))
+            {
+                throw new InvalidDataException(
+                    $"The stock skeleton has more than one bone named '{stockNames[i]}' (after the importer's name clean-up); binding needs unique bone names.");
+            }
         }
 
         IReadOnlyList<AstBone> bones = converted.Skeleton.Bones;
@@ -337,7 +349,7 @@ public static class GlbToSmdConverter
 
             AstBone stockBone = stock.Bones[s];
             string? parent = bone.ParentIndex >= 0 ? bones[bone.ParentIndex].Name : null;
-            string? stockParent = stockBone.ParentIndex >= 0 ? stock.Bones[stockBone.ParentIndex].Name : null;
+            string? stockParent = stockBone.ParentIndex >= 0 ? stockNames[stockBone.ParentIndex] : null;
             if (!string.Equals(parent, stockParent, StringComparison.Ordinal))
             {
                 throw new InvalidDataException(
@@ -355,6 +367,17 @@ public static class GlbToSmdConverter
         }
 
         return map;
+    }
+
+    private static void RequireVirtualPath(string? path, string extension, string name, string paramName)
+    {
+        if (path!.Contains(':', StringComparison.Ordinal) || path.StartsWith('/') || path.StartsWith('\\')
+            || !path.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException(
+                $"{name} must be a game path such as Art/Models/MONSTERS/X/Rig{extension} (relative, no drive, ending in {extension}); got '{path}'.",
+                paramName);
+        }
     }
 
     /// <summary>
@@ -425,7 +448,8 @@ public static class GlbToSmdConverter
 
     private static byte MapJoint(ushort gltfJoint, IReadOnlyList<int> jointMap, int boneCount)
     {
-        int mapped = gltfJoint < jointMap.Count ? jointMap[gltfJoint] : gltfJoint;
+        // A joint index outside the skin is invalid glTF; it falls to bone 0 like any other out-of-range bone.
+        int mapped = gltfJoint < jointMap.Count ? jointMap[gltfJoint] : -1;
         if ((uint)mapped >= (uint)boneCount)
         {
             return 0;
