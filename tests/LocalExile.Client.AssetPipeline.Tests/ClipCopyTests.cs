@@ -22,7 +22,8 @@ public sealed class ClipCopyTests
         "\t\"swing_sound\"",
         "\t\t750",
         "\t\t0 0 0",
-        "\t0",
+        "\t2",
+        "\t0.25 0.5",
         "\"walk\"",
         "\tloop",
         "\t800",
@@ -64,7 +65,7 @@ public sealed class ClipCopyTests
         Assert.Equal("once", doc.Clips[0].Playback);
         Assert.Equal(1000, doc.Clips[0].LengthMs);
         Assert.Equal(new AmdEvent("contact", 500, "-14.3051 -144.803 -101.684"), doc.Clips[0].Events[0]);
-        Assert.Equal(["\t0"], doc.Clips[0].RestLines);
+        Assert.Equal(["\t2", "\t0.25 0.5"], doc.Clips[0].RestLines);
         Assert.Equal("loop", doc.Clips[1].Playback);
         Assert.Equal(["BoneGroups 1", "\"arm\"", "1", "arm", ""], doc.TailLines);
         Assert.Equal(bytes, PoeAmdFile.Write(doc));
@@ -75,11 +76,23 @@ public sealed class ClipCopyTests
     [InlineData("version 3|3|\"walk\"|\tloop|\t800|\t0|\t0", "count line says 3 clips, found 1")]
     [InlineData("version 3|1|\"walk\"|\tloop|\t800|\t2|\t\"contact\"", "declares 2 events")]
     [InlineData("version 3|1|\"walk\"|\tloop|\tlong|\t0", "no valid length")]
+    [InlineData("version 3|1|\"walk\"|\tloop", "no valid length")]
+    [InlineData("version 3|0|\"walk\"|\tloop|\t800|\t0", "count line says 0 clips, found 1")]
+    [InlineData("version 3|2|\"a\"|\tonce|\t800|\t1|\"b\"|\tonce|\t800|\t0", "clip 'a' declares 1 events")]
     [InlineData("version 3|1|\"walk\"|\tloop|\t800|\t1|\tcontact|\t\t1|\t\t0 0 0", "event 0 has no quoted name")]
     public void AmdReadRejectsBrokenFiles(string text, string message)
     {
         var ex = Assert.Throws<InvalidDataException>(() => PoeAmdFile.Read(AmdBytes(text.Split('|'))));
         Assert.Contains(message, ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AmdReadSkipsAByteOrderMark()
+    {
+        byte[] bytes = AmdBytes(AmdLines);
+        AmdDocument doc = PoeAmdFile.Read([0xFF, 0xFE, .. bytes]);
+        Assert.Equal(2, doc.Clips.Count);
+        Assert.Equal(bytes, PoeAmdFile.Write(doc));
     }
 
     [Fact]
@@ -147,6 +160,7 @@ public sealed class ClipCopyTests
     [Theory]
     [InlineData("zz_new", "nope", 0.8, "no clip named 'nope'")]
     [InlineData("aaa", "attack", 0.8, "must sort after every clip")]
+    [InlineData("walj", "attack", 0.8, "must sort after every clip")]
     [InlineData("WALK", "attack", 0.8, "already has a clip named 'WALK'")]
     [InlineData("zz new", "attack", 0.8, "printable ASCII")]
     [InlineData("zz\"q", "attack", 0.8, "printable ASCII")]
@@ -201,6 +215,16 @@ public sealed class ClipCopyTests
     }
 
     [Fact]
+    public void TheClipLengthCountsEveryKeyArray()
+    {
+        AstSkeleton rig = Rig();
+        var moveOnly = new AstBoneTrack(0, [], [], [new AstVec3Keyframe(0f, Vector3.Zero), new AstVec3Keyframe(15f, Vector3.One), new AstVec3Keyframe(30f, Vector3.One)]);
+        AstSkeleton moving = rig with { Animations = [rig.Animations[0] with { Tracks = [moveOnly] }, rig.Animations[1]] };
+        ClipCopyResult r = PoeClipCopy.CopyWithContact(moving, Amd(), "attack", "zz_new", 0.8);
+        Assert.Equal([0f, 24f, 30f], r.Skeleton.Animations[2].Tracks[0].TranslationKeys.Select(k => k.Frame));
+    }
+
+    [Fact]
     public void WarpKeepsKeyOrderAndEnds()
     {
         Assert.Equal(0, PoeClipCopy.Warp(0, 0.5, 0.8));
@@ -233,6 +257,14 @@ public sealed class ClipCopyTests
             Assert.Equal(2, Program.Main(Args("0,8", Path.Combine(dir, "out2"))));
             Assert.Equal(2, Program.Main(Args("-0.5", Path.Combine(dir, "out2"))));
             byte[] before = File.ReadAllBytes(ast);
+            Assert.Equal(2, Program.Main(Args("0.8", dir)));
+            Assert.Equal(before, File.ReadAllBytes(ast));
+
+            // The .amd elsewhere: only the .ast would be overwritten, and that is refused too.
+            string sub = Path.Combine(dir, "sub");
+            Directory.CreateDirectory(sub);
+            File.Move(amd, Path.Combine(sub, "Rig.amd"));
+            amd = Path.Combine(sub, "Rig.amd");
             Assert.Equal(2, Program.Main(Args("0.8", dir)));
             Assert.Equal(before, File.ReadAllBytes(ast));
         }
