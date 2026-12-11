@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Numerics;
 
 namespace LocalExile.Client.AssetPipeline.Mesh;
@@ -250,7 +249,7 @@ public static class PoeGlbRoundTrip
         return (PoeGlbMeshInput.FromSmd(PoeSmdWriter.Read(smdBytes), smd.MaterialPaths), PoeAstWriter.Read(astBytes), smdBytes, astBytes, scene);
     }
 
-    private static void CompareMesh(
+    internal static void CompareMesh(
         PoeGlbMeshInput a,
         AstSkeleton? aSkel,
         PoeGlbMeshInput b,
@@ -270,17 +269,15 @@ public static class PoeGlbRoundTrip
         }
 
         int materialLosses = 0, renamedShapes = 0;
-        // Some stock v1 files repeat a shape name; the importer numbers the k-th repeat "...Shape{k}" (MakeUniqueShapeName).
-        var seenKeys = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        // The importer renames shapes (and numbers names that stock v1 files repeat); only its exact rename is accepted.
+        var importerNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (int s = 0; s < aShapes.Count; s++)
         {
             PoeGlbShape sa = aShapes[s], sb = b.Shapes[s];
-            string key = ImporterShapeKey(sa.Name, s);
-            int repeat = seenKeys.GetValueOrDefault(key);
-            seenKeys[key] = repeat + 1;
+            string importerName = ImporterShapeName(sa.Name, s, importerNames);
             if (sa.Name != sb.Name)
             {
-                if (IsImporterRename(sa.Name, sb.Name, repeat))
+                if (sb.Name == importerName)
                 {
                     renamedShapes++;
                 }
@@ -327,37 +324,14 @@ public static class PoeGlbRoundTrip
     }
 
     /// <summary>
-    /// True when <paramref name="result"/> is what the importer makes of <paramref name="source"/>: the same name
-    /// lower-cased/sanitised, or for the <paramref name="repeat"/>-th earlier use of that name (1, 2, ...) the name
-    /// numbered with that count.
+    /// The shape name the importer writes for <paramref name="name"/>: export-glb drops the "Shape" suffix, the
+    /// importer sanitises the rest (lower case, letters, digits and '_'), adds "Shape" back and numbers a name it has
+    /// already used (<see cref="PoeMeshHelpers.MakeUniqueShapeName"/>). <paramref name="used"/> carries the names so far.
     /// </summary>
-    internal static bool IsImporterRename(string source, string result, int repeat)
-    {
-        string key = ShapeNameKey(source);
-        if (key == ShapeNameKey(result))
-        {
-            return true;
-        }
-
-        string suffix = repeat.ToString(CultureInfo.InvariantCulture);
-        return repeat > 0 && result.EndsWith(suffix, StringComparison.Ordinal) && key == ShapeNameKey(result[..^suffix.Length]);
-    }
-
-    /// <summary>
-    /// The name the importer de-duplicates on (<see cref="PoeMeshHelpers.MakeUniqueShapeName"/>, case-insensitive):
-    /// export-glb drops the "Shape" suffix, the importer sanitises the rest and adds "Shape" back.
-    /// </summary>
-    internal static string ImporterShapeKey(string name, int index)
+    internal static string ImporterShapeName(string name, int index, HashSet<string> used)
     {
         string matName = name.EndsWith("Shape", StringComparison.OrdinalIgnoreCase) && name.Length > 5 ? name[..^5] : name;
-        return PoeMeshHelpers.SanitizeIdentifier(matName, $"shape{index}") + "Shape";
-    }
-
-    /// <summary>The importers lower-case shape names, drop non-alphanumerics and add a "Shape" suffix; compare what survives.</summary>
-    private static string ShapeNameKey(string name)
-    {
-        string key = new(name.Where(char.IsAsciiLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
-        return key.EndsWith("shape", StringComparison.Ordinal) ? key[..^5] : key;
+        return PoeMeshHelpers.MakeUniqueShapeName(PoeMeshHelpers.SanitizeIdentifier(matName, $"shape{index}") + "Shape", used);
     }
 
     private static Dictionary<string, float> Influences(PoeGlbMeshInput m, int v, AstSkeleton skel)

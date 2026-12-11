@@ -308,13 +308,13 @@ public sealed class SmdV1ReaderTests
     }
 
     [Theory]
-    [InlineData(0x03FFFFFFu, 4u)] // vertex bytes just under int.MaxValue
-    [InlineData(4u, 0x0AAAAAAAu)] // index bytes just under int.MaxValue (vertices > 65535: 4-byte indices)
+    [InlineData(0x03FFFFFFu, 2u)] // vertex bytes just under int.MaxValue
+    [InlineData(70000u, 0x0AAAAAAAu)] // index bytes just under int.MaxValue (4-byte indices above 65535 vertices)
     public void V1CountsJustUnderTheLimitAreTruncatedNotOverflowed(uint vertices, uint triangles)
     {
         byte[] smd = BuildV1(Vertices(), QuadIndices, [("BodyShape", 0)]);
-        BinaryPrimitives.WriteUInt32LittleEndian(smd.AsSpan(5), triangles == 4u ? vertices : 70000u);
-        BinaryPrimitives.WriteUInt32LittleEndian(smd.AsSpan(1), triangles == 4u ? 2u : triangles);
+        BinaryPrimitives.WriteUInt32LittleEndian(smd.AsSpan(1), triangles);
+        BinaryPrimitives.WriteUInt32LittleEndian(smd.AsSpan(5), vertices);
         InvalidDataException ex = Assert.Throws<InvalidDataException>(() => PoeSmdWriter.Read(smd));
         Assert.Contains("Truncated", ex.Message, StringComparison.Ordinal);
     }
@@ -333,26 +333,40 @@ public sealed class SmdV1ReaderTests
         Assert.Contains("Use Inspect for v1", ex.Message, StringComparison.Ordinal);
     }
 
-    [Theory]
-    [InlineData("BodyShape", "BodyShape", 0, true)]
-    [InlineData("Body Shape", "bodyShape", 0, true)] // sanitised
-    [InlineData("BodyShape", "BodyShape1", 1, true)] // first repeat
-    [InlineData("BodyShape", "BodyShape2", 2, true)] // second repeat
-    [InlineData("BodyShape", "BodyShape2", 1, false)] // wrong number for this repeat
-    [InlineData("BodyShape", "BodyShape1", 0, false)] // the first use is not numbered
-    [InlineData("BodyShape", "CapeShape1", 1, false)] // another name
-    public void RoundTripAcceptsOnlyTheImportersRenames(string source, string result, int repeat, bool expected)
+    [Fact]
+    public void RoundTripExpectsTheImportersExactShapeNames()
     {
-        Assert.Equal(expected, PoeGlbRoundTrip.IsImporterRename(source, result, repeat));
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // The importer keeps '_' and ignores case: Body_Shape and BodyShape differ, bodyshape repeats BodyShape.
+        Assert.Equal("body_Shape", PoeGlbRoundTrip.ImporterShapeName("Body_Shape", 0, used));
+        Assert.Equal("bodyShape", PoeGlbRoundTrip.ImporterShapeName("BodyShape", 1, used));
+        Assert.Equal("bodyShape1", PoeGlbRoundTrip.ImporterShapeName("bodyshape", 2, used));
+        Assert.Equal("bodyShape2", PoeGlbRoundTrip.ImporterShapeName("Body Shape", 3, used));
+        Assert.Equal("shape4Shape", PoeGlbRoundTrip.ImporterShapeName(string.Empty, 4, used));
     }
 
-    [Fact]
-    public void RepeatsAreCountedTheWayTheImporterDeDuplicates()
+    [Theory]
+    [InlineData("body_Shape", "bodyShape", "bodyShape1", true)] // what the importer writes
+    [InlineData("bodyShape", "bodyShape", "bodyShape1", false)] // the '_' dropped: not the importer
+    [InlineData("body_Shape", "bodyShape", "bodyShape", false)] // the repeat not numbered
+    [InlineData("body_Shape", "bodyShape", "bodyShape2", false)] // wrong number
+    public void RoundTripAcceptsOnlyTheImportersExactRenames(string first, string second, string third, bool accepted)
     {
-        // The importer keeps '_' and ignores case: Body_Shape and BodyShape are different names, bodyShape repeats BodyShape.
-        Assert.NotEqual(PoeGlbRoundTrip.ImporterShapeKey("Body_Shape", 0), PoeGlbRoundTrip.ImporterShapeKey("BodyShape", 1), StringComparer.OrdinalIgnoreCase);
-        Assert.Equal(PoeGlbRoundTrip.ImporterShapeKey("bodyshape", 0), PoeGlbRoundTrip.ImporterShapeKey("BodyShape", 1), StringComparer.OrdinalIgnoreCase);
-        Assert.Equal("shape3Shape", PoeGlbRoundTrip.ImporterShapeKey(string.Empty, 3));
+        PoeSmdMesh mesh = PoeSmdWriter.Read(BuildV1(Vertices(), [.. QuadIndices, .. QuadIndices], [("Body_Shape", 0), ("BodyShape", 2), ("BodyShape", 3)]));
+        PoeGlbMeshInput a = PoeGlbMeshInput.FromSmd(mesh, []);
+        string[] names = [first, second, third];
+        PoeGlbMeshInput b = a with { Shapes = [.. a.Shapes.Select((s, i) => s with { Name = names[i] })] };
+        List<string> problems = [], warnings = [];
+        float pos = 0f, uv = 0f, nrm = 0f, w = 0f;
+        PoeGlbRoundTrip.CompareMesh(a, null, b, null, problems, warnings, ref pos, ref uv, ref nrm, ref w);
+        if (accepted)
+        {
+            Assert.Empty(problems);
+        }
+        else
+        {
+            Assert.Contains(" name '", Assert.Single(problems), StringComparison.Ordinal);
+        }
     }
 
     [Fact]
@@ -370,7 +384,8 @@ public sealed class SmdV1ReaderTests
             [new AstVec3Keyframe(0f, new Vector3(10f, 0f, 2f)), new AstVec3Keyframe(10f, new Vector3(10f, 5f, 2f))]);
         byte[] ast = PoeAstWriter.WriteV7(bones, [new AstAnimationClip("wave", 30, (byte)'l', [track])]);
         // Stock v1 files can repeat a shape name; the importer numbers the repeat, which is a warning, not a failure.
-        byte[] smd = BuildV1(Vertices(), QuadIndices, [("BodyShape", 0), ("BodyShape", 1)]);
+        // Body_Shape and BodyShape stay apart (the importer keeps '_'); the second BodyShape becomes bodyShape1.
+        byte[] smd = BuildV1(Vertices(), [.. QuadIndices, .. QuadIndices], [("Body_Shape", 0), ("BodyShape", 2), ("BodyShape", 3)]);
         string dir = Path.Combine(Path.GetTempPath(), "lece-smd-v1-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         try
@@ -380,6 +395,7 @@ public sealed class SmdV1ReaderTests
             PoeGlbRoundTripReport report = PoeGlbRoundTrip.CheckFile(Path.Combine(dir, "rig_test.smd"));
             Assert.True(report.Status == "PASS", report.Detail);
             Assert.True(report.Stable);
+            Assert.Contains("3 shape name(s)", report.Warnings, StringComparison.Ordinal);
             Assert.Contains("repeated names also numbered", report.Warnings, StringComparison.Ordinal);
         }
         finally
