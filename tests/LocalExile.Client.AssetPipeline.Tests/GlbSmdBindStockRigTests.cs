@@ -187,7 +187,7 @@ public sealed class GlbSmdBindStockRigTests
     [InlineData("Art/Models/../Test/Rig.ast", StockAmd)]
     [InlineData("Art/Models//Test/Rig.ast", StockAmd)]
     [InlineData(" Art/Models/MONSTERS/Test/Rig.ast", StockAmd)]
-    [InlineData(StockAst, "Art/Models/MONSTERS/Test/Rig.amd ")]
+    [InlineData(StockAst, "Art/./Models/MONSTERS/Test/Rig.amd")]
     public void BindPathsMustBeRelativeGamePathsWithTheRightExtension(string ast, string amd)
     {
         var ex = Assert.Throws<ArgumentException>(() => GlbToSmdConverter.Convert(ExportedQuad(), Options(Stock()) with { BindAstPath = ast, BindAmdPath = amd }));
