@@ -208,6 +208,7 @@ public sealed class ControlEventLogTests
     [InlineData("""{"off":1}""", "invalid_off")]
     [InlineData("""{"off":false}""", "invalid_off")]
     [InlineData("""{"off":"true"}""", "invalid_off")]
+    [InlineData("""{"prefixes":["\ud800"]}""", "invalid_json")]
     public async Task BadArmRequestsAreRejectedAndLeaveTheRecorderAlone(string body, string error)
     {
         await WithServerAsync(async (bridge, _runtime, http) =>
@@ -231,6 +232,7 @@ public sealed class ControlEventLogTests
         runtime.Start();
         var ctl = OverlayControlServer.Start(runtime, port: 0, explicitToken: new string('e', 40));
         ControlEventRecorder rec = ctl.EventRecorder;
+        (int Packets, int Lifecycle) baseline = bridge.SimSubscriptionCounts;
         using (var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{ctl.Port}") })
         {
             http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ctl.BearerToken);
@@ -238,8 +240,10 @@ public sealed class ControlEventLogTests
 
             await PostAsync(http, """{"opcodes":[1]}""");
             Assert.Equal((true, true, true), rec.Subscriptions);
+            Assert.Equal((baseline.Packets + 1, baseline.Lifecycle + 1), bridge.SimSubscriptionCounts);
             await PostAsync(http, """{"off":true}""");
             Assert.Equal((false, false, false), rec.Subscriptions);
+            Assert.Equal(baseline, bridge.SimSubscriptionCounts);
 
             await PostAsync(http, """{"entities":[],"opcodes":[1]}""");
             Assert.Equal((false, false, true), rec.Subscriptions);
@@ -249,12 +253,13 @@ public sealed class ControlEventLogTests
 
         ctl.Dispose();
         Assert.Equal((false, false, false), rec.Subscriptions);
+        Assert.Equal(baseline, bridge.SimSubscriptionCounts);
 
         // A request still being handled when the server stops must not subscribe again.
         Assert.Null(ControlEventRecorder.TryParse(JsonDocument.Parse("{}").RootElement, out ControlEventRecorder.Settings? settings));
         Assert.Null(rec.Arm(settings!));
         Assert.Equal((false, false, false), rec.Subscriptions);
-        bridge.SimulateEntityLifecycle(1, true, Snap(1, "A"));
+        Assert.Equal(baseline, bridge.SimSubscriptionCounts);
     }
 
     [Fact]

@@ -170,7 +170,8 @@ internal sealed class ControlEventRecorder : IDisposable
                 _packetSub = _runtime.PacketObserver.ObservePackets(settings.PacketFlags, p =>
                 {
                     // Every packet in the direction comes here on the game thread; skip the lock for unlisted opcodes.
-                    if (settings.Opcodes.Contains(p.Opcode)) OnPacket(p, generation);
+                    long now = Stopwatch.GetTimestamp();
+                    if (settings.Opcodes.Contains(p.Opcode)) OnPacket(p, generation, now);
                 });
             }
 
@@ -226,9 +227,8 @@ internal sealed class ControlEventRecorder : IDisposable
         }
     }
 
-    private void OnPacket(ObservedPacketEventArgs p, long generation)
+    private void OnPacket(ObservedPacketEventArgs p, long generation, long now)
     {
-        long now = Stopwatch.GetTimestamp();
         lock (_gate)
         {
             if (_settings is not { } s || generation != _generation) return;

@@ -1387,7 +1387,19 @@ public sealed class OverlayControlServer : IDisposable
             return (200, "OK", """{"ok":true,"armed":false}""");
         }
 
-        string? error = ControlEventRecorder.TryParse(r, out ControlEventRecorder.Settings? settings);
+        string? error;
+        ControlEventRecorder.Settings? settings;
+        try
+        {
+            error = ControlEventRecorder.TryParse(r, out settings);
+        }
+        catch (InvalidOperationException)
+        {
+            // Valid JSON whose string cannot be read as UTF-16 (a lone surrogate escape) is still a bad body.
+            error = "invalid_json";
+            settings = null;
+        }
+
         if (error is not null)
         {
             return (400, "Bad Request", WriteJson(w => { w.WriteStartObject(); w.WriteString("error", error); w.WriteEndObject(); }));

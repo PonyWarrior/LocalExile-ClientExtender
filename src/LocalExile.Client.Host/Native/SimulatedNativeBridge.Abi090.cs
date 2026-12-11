@@ -1034,6 +1034,19 @@ public sealed partial class SimulatedNativeBridge
     }
 
     /// <inheritdoc/>
+    /// <summary>Registered simulated packet observers and entity lifecycle callbacks (tests check for leaks).</summary>
+    internal (int PacketObservers, int EntityLifecycleCallbacks) SimSubscriptionCounts
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return (_simPacketObservers.Count, _simEntityLifecycleCallbacks.Count);
+            }
+        }
+    }
+
+    /// <inheritdoc/>
     public IDisposable RegisterPacketObserver(PacketObserverFlags flags, Action<ObservedPacketEventArgs> callback)
     {
         ArgumentNullException.ThrowIfNull(callback);
