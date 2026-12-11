@@ -110,8 +110,8 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 #     and every key and .amd event moves with it. --name must sort after every clip of the rig (zz_...) so stock clips
 #     keep their indices; the output prints the new clip's index, length and contact in ms. The whole rig, every clip,
 #     is re-written as .ast v7 into --out (never over the input): no lights (such rigs are refused), no bone flags, no
-#     extra key sets (a track's 4th-6th key arrays), no v10+ track flags or second clip names. A clip whose keys end
-#     more than a frame away from its .amd length is refused.
+#     extra key sets (a track's 4th-6th key arrays), no v10+ track flags or second clip names, header byte 3 = 0.
+#     A clip whose keys end more than a frame away from its .amd length is refused.
 #     Point the monster's .act at the new clip in the mod's client files. The server times hits from its own data,
 #     so the mod must also tell the server the new clip's index and contact.
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \

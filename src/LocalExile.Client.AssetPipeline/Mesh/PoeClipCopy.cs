@@ -3,7 +3,8 @@ namespace LocalExile.Client.AssetPipeline.Mesh;
 /// <summary>The result of <see cref="PoeClipCopy.CopyWithContact"/>.</summary>
 /// <param name="Skeleton">The rig with the new clip appended. Write it with <see cref="PoeAstWriter.WriteV7(AstSkeleton)"/>:
 /// the whole rig, every stock clip included, becomes a version 7 <c>.ast</c>, which carries no lights, no bone flags,
-/// no extra key sets (the fourth to sixth key arrays of a track) and none of the v10+ track flags or second clip names.</param>
+/// no extra key sets (the fourth to sixth key arrays of a track), none of the v10+ track flags or second clip names,
+/// and writes the header's unknown third byte as 0.</param>
 /// <param name="Amd">The <c>.amd</c> with the new clip appended (write it with <see cref="PoeAmdFile.Write"/>).</param>
 /// <param name="Index">The new clip's index in the clip list (the index a server sends to play it).</param>
 /// <param name="LengthMs">The new clip's length in milliseconds (the source clip's length).</param>

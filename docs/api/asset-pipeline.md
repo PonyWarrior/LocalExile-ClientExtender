@@ -2665,7 +2665,7 @@ public sealed record ClipCopyResult(AstSkeleton Skeleton, AmdDocument Amd, int I
 
 | Parameter | Description |
 |---|---|
-| `AstSkeleton Skeleton` | The rig with the new clip appended. Write it with `PoeAstWriter.WriteV7(AstSkeleton)`: the whole rig, every stock clip included, becomes a version 7 `.ast`, which carries no lights, no bone flags, no extra key sets (the fourth to sixth key arrays of a track) and none of the v10+ track flags or second clip names. |
+| `AstSkeleton Skeleton` | The rig with the new clip appended. Write it with `PoeAstWriter.WriteV7(AstSkeleton)`: the whole rig, every stock clip included, becomes a version 7 `.ast`, which carries no lights, no bone flags, no extra key sets (the fourth to sixth key arrays of a track), none of the v10+ track flags or second clip names, and writes the header's unknown third byte as 0. |
 | `AmdDocument Amd` | The `.amd` with the new clip appended (write it with `Write`). |
 | `int Index` | The new clip's index in the clip list (the index a server sends to play it). |
 | `int LengthMs` | The new clip's length in milliseconds (the source clip's length). |

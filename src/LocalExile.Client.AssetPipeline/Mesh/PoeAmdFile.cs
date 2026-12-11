@@ -102,16 +102,6 @@ public static class PoeAmdFile
             }
         }
 
-        // The final CRLF (and any blank lines before the end) belong to the tail, not to the last clip, so a clip
-        // appended later goes before them and the file still ends with CRLF.
-        if (end == lines.Length)
-        {
-            while (end > lastStart + 1 && lines[end - 1].Length == 0)
-            {
-                end--;
-            }
-        }
-
         var clips = new List<AmdClip>(count);
         for (int n = 0; n < starts.Count; n++)
         {
@@ -148,7 +138,23 @@ public static class PoeAmdFile
                 playbackLine[..(playbackLine.Length - playbackLine.TrimStart().Length)]));
         }
 
-        return new AmdDocument(version, clips, lines[end..]);
+        // The final CRLF (and any blank lines after the last clip's events) belong to the tail, not to the last clip,
+        // so a clip appended later goes before them and the file still ends with CRLF.
+        string[] tail = lines[end..];
+        if (tail.Length == 0 && clips.Count > 0)
+        {
+            AmdClip lastClip = clips[^1];
+            int keep = lastClip.RestLines.Count;
+            while (keep > 0 && lastClip.RestLines[keep - 1].Length == 0)
+            {
+                keep--;
+            }
+
+            tail = [.. lastClip.RestLines.Skip(keep)];
+            clips[^1] = lastClip with { RestLines = [.. lastClip.RestLines.Take(keep)] };
+        }
+
+        return new AmdDocument(version, clips, tail);
     }
 
     /// <summary>Writes an <c>.amd</c> file (UTF-16LE, no BOM, CRLF). Every string is written as it is.</summary>

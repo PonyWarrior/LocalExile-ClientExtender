@@ -128,6 +128,16 @@ public sealed class ClipCopyTests
     }
 
     [Fact]
+    public void AnEmptyPositionLineOfTheLastEventStaysWithItsClip()
+    {
+        byte[] bytes = AmdBytes("version 3", "1", "\"walk\"", "\tloop", "\t800", "\t1", "\t\"step\"", "\t\t100", "", "");
+        AmdDocument doc = PoeAmdFile.Read(bytes);
+        Assert.Equal(new AmdEvent("step", 100, ""), doc.Clips[0].Events[0]);
+        Assert.Empty(doc.Clips[0].RestLines);
+        Assert.Equal([""], doc.TailLines);
+    }
+
+    [Fact]
     public void AmdReadSkipsAByteOrderMark()
     {
         byte[] bytes = AmdBytes(AmdLines);
