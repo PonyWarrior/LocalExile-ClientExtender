@@ -8088,9 +8088,14 @@ float g_volume = 1.0f;
 float g_final = 1.0f;
 int32_t g_volume_rc = 0;
 int g_vca = 0;
+int g_lookups = 0;
 void* g_update_self = nullptr;
+int32_t g_update_rc = 0;
+int g_thunk_calls = 0;
+void** g_thunk_slot = nullptr;
 
 int32_t NM_CALL fake_get_vca(void* /*system*/, const char* path, void** out_vca) {
+    ++g_lookups;
     if (std::strcmp(path, "vca:/SoundEffect") != 0) return 74;
     *out_vca = &g_vca;
     return 0;
@@ -8103,33 +8108,62 @@ int32_t NM_CALL fake_vca_get_volume(void* vca, float* out_volume, float* out_fin
 }
 int32_t NM_CALL fake_studio_update(void* self) {
     g_update_self = self;
-    return 7;
+    return g_update_rc;
+}
+// Stands in for the delay-load thunk: binds the slot to the export, then calls it.
+int32_t NM_CALL fake_thunk(void* self) {
+    ++g_thunk_calls;
+    *g_thunk_slot = reinterpret_cast<void*>(&fake_studio_update);
+    return fake_studio_update(self);
 }
 } // namespace audio_volume_test
 
 // Mod sounds follow the game's sound-effect volume: the exe's delay-load import of Studio::System::update is
-// wrapped to learn the game's Studio system, and the VCA's final volume is read from it.
+// wrapped, and after each update the wrapper reads the VCA's final volume on the game's thread.
 int test_audio_follows_game_volume() {
     using nativemods::LiveAudioManager;
     namespace t = audio_volume_test;
+    auto read = [](void* studio, const char* path, void** cache, float* out) {
+        return LiveAudioManager::read_vca_final_volume(studio, path, cache, t::fake_get_vca, t::fake_vca_get_volume, out);
+    };
     int studio = 0;
+    void* cache = nullptr;
+    float v = -1.0f;
 
     t::g_final = 0.07f;
-    CHECK(LiveAudioManager::read_vca_final_volume(&studio, "vca:/SoundEffect", t::fake_get_vca, t::fake_vca_get_volume) == 0.07f);
-    CHECK(LiveAudioManager::read_vca_final_volume(&studio, "vca:/Nope", t::fake_get_vca, t::fake_vca_get_volume) == 1.0f);
-    CHECK(LiveAudioManager::read_vca_final_volume(nullptr, "vca:/SoundEffect", t::fake_get_vca, t::fake_vca_get_volume) == 1.0f);
-    CHECK(LiveAudioManager::read_vca_final_volume(&studio, "vca:/SoundEffect", nullptr, t::fake_vca_get_volume) == 1.0f);
+    CHECK(read(&studio, "vca:/SoundEffect", &cache, &v) && v == 0.07f && cache == &t::g_vca && t::g_lookups == 1);
+    t::g_final = 0.5f;
+    CHECK(read(&studio, "vca:/SoundEffect", &cache, &v) && v == 0.5f && t::g_lookups == 1); // cached VCA
+    int stale = 0;
+    cache = &stale; // a handle that no longer works is looked up again
+    CHECK(read(&studio, "vca:/SoundEffect", &cache, &v) && v == 0.5f && cache == &t::g_vca && t::g_lookups == 2);
+    v = -1.0f;
+    void* other = nullptr;
+    CHECK(!read(&studio, "vca:/Nope", &other, &v) && v == -1.0f);
+    CHECK(!read(nullptr, "vca:/SoundEffect", &cache, &v));
+    CHECK(!read(&studio, "vca:/SoundEffect", nullptr, &v));
+    CHECK(!read(&studio, "vca:/SoundEffect", &cache, nullptr));
+    CHECK(!LiveAudioManager::read_vca_final_volume(&studio, "vca:/SoundEffect", &cache, nullptr, t::fake_vca_get_volume, &v));
     t::g_volume_rc = 30;
-    CHECK(LiveAudioManager::read_vca_final_volume(&studio, "vca:/SoundEffect", t::fake_get_vca, t::fake_vca_get_volume) == 1.0f);
+    CHECK(!read(&studio, "vca:/SoundEffect", &cache, &v) && v == -1.0f);
     t::g_volume_rc = 0;
     t::g_final = std::nanf("");
-    CHECK(LiveAudioManager::read_vca_final_volume(&studio, "vca:/SoundEffect", t::fake_get_vca, t::fake_vca_get_volume) == 1.0f);
+    CHECK(!read(&studio, "vca:/SoundEffect", &cache, &v) && v == -1.0f);
     t::g_final = 1.5f;
-    CHECK(LiveAudioManager::read_vca_final_volume(&studio, "vca:/SoundEffect", t::fake_get_vca, t::fake_vca_get_volume) == 1.0f);
+    CHECK(read(&studio, "vca:/SoundEffect", &cache, &v) && v == 1.0f);
     t::g_final = -0.2f;
-    CHECK(LiveAudioManager::read_vca_final_volume(&studio, "vca:/SoundEffect", t::fake_get_vca, t::fake_vca_get_volume) == 0.0f);
-    t::g_final = 0.0f;
-    CHECK(LiveAudioManager::read_vca_final_volume(&studio, "vca:/SoundEffect", t::fake_get_vca, t::fake_vca_get_volume) == 0.0f);
+    CHECK(read(&studio, "vca:/SoundEffect", &cache, &v) && v == 0.0f);
+
+    CHECK(!LiveAudioManager::game_volume_changed(std::nanf(""), 1.0f)); // never read: keep full volume
+    CHECK(LiveAudioManager::game_volume_changed(0.07f, 1.0f));
+    CHECK(!LiveAudioManager::game_volume_changed(0.07f, 0.07f));
+    CHECK(LiveAudioManager::game_volume_changed(0.0f, 0.07f));
+    CHECK(!LiveAudioManager::game_volume_change_worth_logging(1.0f, 0.98f));
+    CHECK(LiveAudioManager::game_volume_change_worth_logging(1.0f, 0.9f));
+    CHECK(!LiveAudioManager::game_volume_change_worth_logging(0.5f, 0.53f));
+    CHECK(LiveAudioManager::game_volume_change_worth_logging(0.02f, 0.0f));
+    CHECK(LiveAudioManager::game_volume_change_worth_logging(0.97f, 1.0f));
+    CHECK(!LiveAudioManager::game_volume_change_worth_logging(0.0f, 0.0f));
 
     // A synthetic image: a VA-based fmodstudio descriptor (left alone), an RVA-based one with an ordinal entry,
     // getVCA and update, and a descriptor for another DLL that also names update.
@@ -8159,7 +8193,8 @@ int test_audio_follows_game_volume() {
     d[2].DllNameRVA = dll_at(0x540, "other.dll");
     d[2].ImportNameTableRVA = 0x360;
     d[2].ImportAddressTableRVA = 0x3e0;
-    nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT] = {0x200, 4 * sizeof(IMAGE_DELAYLOAD_DESCRIPTOR)};
+    const IMAGE_DATA_DIRECTORY delay_dir{0x200, 4 * sizeof(IMAGE_DELAYLOAD_DESCRIPTOR)};
+    nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT] = delay_dir;
     auto* int1 = reinterpret_cast<uint64_t*>(img + 0x300);
     int1[0] = IMAGE_ORDINAL_FLAG64 | 3u;
     int1[1] = name_at(0x400, "?getVCA@System@Studio@FMOD@@QEBA?AW4FMOD_RESULT@@PEBDPEAPEAVVCA@23@@Z");
@@ -8168,35 +8203,79 @@ int test_audio_follows_game_volume() {
     reinterpret_cast<uint64_t*>(img + 0x360)[0] = int1[2];
     void** slots = reinterpret_cast<void**>(img + 0x380);
     int a = 0, b = 0;
-    void* const original = reinterpret_cast<void*>(&t::fake_studio_update);
+    void* const bound = reinterpret_cast<void*>(&t::fake_studio_update);
     slots[0] = &a;
     slots[1] = &b;
-    slots[2] = original;
+    slots[2] = bound;
     void** va_slot = reinterpret_cast<void**>(img + 0x3c0);
     void** other_slot = reinterpret_cast<void**>(img + 0x3e0);
-    *va_slot = original;
-    *other_slot = original;
+    *va_slot = bound;
+    *other_slot = bound;
+    LiveAudioManager::reset_game_studio_capture_for_tests();
+    LiveAudioManager::set_studio_api_for_tests(t::fake_get_vca, t::fake_vca_get_volume);
 
+    // Tables that leave the image are not read.
+    nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT] = {0x200, 0x1000};
+    CHECK(!LiveAudioManager::capture_game_studio_system(img));
+    nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT] = delay_dir;
+    d[1].DllNameRVA = 0x2000;
+    CHECK(!LiveAudioManager::capture_game_studio_system(img));
+    d[1].DllNameRVA = 0x520;
+    d[1].ImportNameTableRVA = 0xffc;
+    CHECK(!LiveAudioManager::capture_game_studio_system(img));
+    d[1].ImportNameTableRVA = 0x300;
+    CHECK(slots[2] == bound);
+
+    // Slot already bound to the export (outside the image): wrapped, and the wrapper forwards to it.
     CHECK(!LiveAudioManager::capture_game_studio_system(nullptr));
     CHECK(LiveAudioManager::capture_game_studio_system(img));
     CHECK(slots[0] == &a && slots[1] == &b);
-    CHECK(slots[2] != original && slots[2] != nullptr);
-    CHECK(*va_slot == original && *other_slot == original);
+    CHECK(slots[2] != bound && slots[2] != nullptr);
+    CHECK(*va_slot == bound && *other_slot == bound);
     void* const wrapper = slots[2];
     CHECK(LiveAudioManager::capture_game_studio_system(img)); // already wrapped: nothing changes
     CHECK(slots[2] == wrapper);
+    CHECK(std::isnan(LiveAudioManager::game_sfx_volume()));
 
-    // The game calls through the slot: the wrapper remembers its Studio system and forwards (fmodstudio.dll is not
-    // loaded in the test, so to the slot's old value).
+    // The game calls through the slot: the wrapper forwards, then reads the volume on the game's thread.
+    auto update = [&](void* self) { return reinterpret_cast<int32_t(NM_CALL*)(void*)>(slots[2])(self); };
     int game_studio = 0;
-    CHECK(reinterpret_cast<int32_t(NM_CALL*)(void*)>(slots[2])(&game_studio) == 7);
+    t::g_final = 0.07f;
+    CHECK(update(&game_studio) == 0);
     CHECK(t::g_update_self == &game_studio);
     CHECK(LiveAudioManager::game_studio_system() == &game_studio);
+    CHECK(LiveAudioManager::game_sfx_volume() == 0.07f);
+    t::g_final = 0.5f;
+    t::g_update_rc = 7; // a failed update: nothing read
+    CHECK(update(&game_studio) == 7);
+    CHECK(LiveAudioManager::game_sfx_volume() == 0.07f);
+    t::g_update_rc = 0;
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.5f);
+    t::g_volume_rc = 30; // a failed read keeps the last value
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.5f);
+    t::g_volume_rc = 0;
+
+    // Slot still on the delay-load thunk: called once, it binds the slot, and the wrapper takes the slot back.
+    LiveAudioManager::reset_game_studio_capture_for_tests();
+    LiveAudioManager::set_studio_api_for_tests(t::fake_get_vca, t::fake_vca_get_volume);
+    slots[2] = reinterpret_cast<void*>(&t::fake_thunk);
+    t::g_thunk_slot = &slots[2];
+    const auto thunk_at = reinterpret_cast<uintptr_t>(&t::fake_thunk);
+    CHECK(LiveAudioManager::capture_game_studio_system(img, thunk_at, thunk_at + 1));
+    CHECK(slots[2] == wrapper);
+    t::g_update_self = nullptr;
+    CHECK(update(&game_studio) == 0);
+    CHECK(t::g_thunk_calls == 1 && t::g_update_self == &game_studio && slots[2] == wrapper);
+    t::g_update_self = nullptr;
+    CHECK(update(&game_studio) == 0);
+    CHECK(t::g_thunk_calls == 1 && t::g_update_self == &game_studio);
+    CHECK(LiveAudioManager::game_sfx_volume() == 0.5f);
 
     // No delay-import directory: nothing to wrap.
     nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT] = {0, 0};
     CHECK(!LiveAudioManager::capture_game_studio_system(img));
 
+    LiveAudioManager::reset_game_studio_capture_for_tests();
     ++g_tests_passed;
     std::printf("  [OK] mod sounds follow the game's volume\n");
     return 0;

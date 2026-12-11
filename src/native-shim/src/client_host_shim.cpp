@@ -562,9 +562,7 @@ NM_API nm_status_t NM_CALL nm_initialize_for_build(
         // The process exe, not image_base: callers (and tests) may pass a base that is not mapped.
         const bool follows = LiveAudioManager::capture_game_studio_system(GetModuleHandleW(nullptr));
         logger_logf(follows ? "INFO" : "WARN", "[AUDIO] Mod sounds %s the game's volume sliders",
-                    follows ? "follow" : "cannot follow (no fmodstudio.dll System::update import)");
-    }
-    if (build_id != NM_BUILD_SYNTHETIC) {
+                    follows ? "follow" : "cannot follow (System::update import not found or not patchable)");
         const EmbeddedSymbol* alloc_sym = find_symbol(build_id, "allocator.alloc");
         const EmbeddedSymbol* free_sym  = find_symbol(build_id, "allocator.free");
         const EmbeddedSymbol* ctr_sym   = find_symbol(build_id, "allocator.global_byte_counter");
