@@ -57,11 +57,19 @@ public static class PoeAmdFile
             throw new InvalidDataException(".amd file is not UTF-16LE text (odd byte count).");
         }
 
-        string[] lines = Utf16LeNoBom.GetString(amdBytes).Split("\r\n");
-        if (!lines[0].StartsWith("version ", StringComparison.Ordinal)
-            || !int.TryParse(lines[0].AsSpan(8), NumberStyles.None, CultureInfo.InvariantCulture, out int version))
+        string text = Utf16LeNoBom.GetString(amdBytes);
+        if (text.Replace("\r\n", string.Empty, StringComparison.Ordinal).AsSpan().IndexOfAny('\r', '\n') >= 0)
         {
-            throw new InvalidDataException($".amd file must start with 'version N' (got '{lines[0]}').");
+            throw new InvalidDataException(".amd file must use CRLF line ends only (found a lone LF or CR).");
+        }
+
+        string[] lines = text.Split("\r\n");
+        if (!lines[0].StartsWith("version ", StringComparison.Ordinal)
+            || !int.TryParse(lines[0].AsSpan(8), NumberStyles.None, CultureInfo.InvariantCulture, out int version)
+            || version is < 1 or > 5)
+        {
+            string first = lines[0].Length > 40 ? lines[0][..40] + "..." : lines[0];
+            throw new InvalidDataException($".amd file must start with 'version N', N from 1 to 5 (got '{first}').");
         }
 
         if (lines.Length < 2 || !int.TryParse(lines[1].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int count))
@@ -83,13 +91,24 @@ public static class PoeAmdFile
             throw new InvalidDataException($".amd count line says {count} clips, found {starts.Count}.");
         }
 
+        int lastStart = starts.Count > 0 ? starts[^1] : 2;
         int end = lines.Length;
-        for (int i = starts.Count > 0 ? starts[^1] : 2; i < lines.Length; i++)
+        for (int i = lastStart; i < lines.Length; i++)
         {
             if (lines[i].StartsWith("BoneGroups", StringComparison.Ordinal))
             {
                 end = i;
                 break;
+            }
+        }
+
+        // The final CRLF (and any blank lines before the end) belong to the tail, not to the last clip, so a clip
+        // appended later goes before them and the file still ends with CRLF.
+        if (end == lines.Length)
+        {
+            while (end > lastStart + 1 && lines[end - 1].Length == 0)
+            {
+                end--;
             }
         }
 
@@ -99,8 +118,8 @@ public static class PoeAmdFile
             int s = starts[n];
             int e = n + 1 < starts.Count ? starts[n + 1] : end;
             string name = QuotedName.Match(lines[s].Trim()).Groups[1].Value;
-            int lengthMs = ReadInt(lines, s + 2, e, name, "length");
-            int eventCount = ReadInt(lines, s + 3, e, name, "event count");
+            int lengthMs = ReadInt(lines, s + 2, e, name, "length", NumberStyles.None);
+            int eventCount = ReadInt(lines, s + 3, e, name, "event count", NumberStyles.None);
             if (s + 4 + (3L * eventCount) > e)
             {
                 throw new InvalidDataException($".amd clip '{name}' declares {eventCount} events but has too few lines.");
@@ -116,7 +135,7 @@ public static class PoeAmdFile
                     throw new InvalidDataException($".amd clip '{name}' event {k} has no quoted name (line {at + 1}).");
                 }
 
-                events[k] = new AmdEvent(m.Groups[1].Value, ReadInt(lines, at + 1, e, name, $"event {k} time"), lines[at + 2].Trim());
+                events[k] = new AmdEvent(m.Groups[1].Value, ReadInt(lines, at + 1, e, name, $"event {k} time", NumberStyles.AllowLeadingSign), lines[at + 2].Trim());
             }
 
             string playbackLine = lines[s + 1];
@@ -132,22 +151,28 @@ public static class PoeAmdFile
         return new AmdDocument(version, clips, lines[end..]);
     }
 
-    /// <summary>Writes an <c>.amd</c> file (UTF-16LE, no BOM, CRLF).</summary>
-    /// <exception cref="ArgumentException">A clip or event name contains a quote or a line break.</exception>
+    /// <summary>Writes an <c>.amd</c> file (UTF-16LE, no BOM, CRLF). Every string is written as it is.</summary>
+    /// <exception cref="ArgumentException">A clip or event name contains a quote, or any string contains a line break.</exception>
     public static byte[] Write(AmdDocument doc)
     {
         ArgumentNullException.ThrowIfNull(doc);
+        string? bad = FindUnwritable(doc);
+        if (bad is not null)
+        {
+            throw new ArgumentException($".amd {bad} cannot be written: names must not contain quotes and no line may contain a line break.", nameof(doc));
+        }
+
         var lines = new List<string> { $"version {doc.Version.ToString(CultureInfo.InvariantCulture)}", doc.Clips.Count.ToString(CultureInfo.InvariantCulture) };
         foreach (AmdClip clip in doc.Clips)
         {
             string i = clip.Indent;
-            lines.Add($"\"{CheckName(clip.Name)}\"");
+            lines.Add($"\"{clip.Name}\"");
             lines.Add(i + clip.Playback);
             lines.Add(i + clip.LengthMs.ToString(CultureInfo.InvariantCulture));
             lines.Add(i + clip.Events.Count.ToString(CultureInfo.InvariantCulture));
             foreach (AmdEvent ev in clip.Events)
             {
-                lines.Add($"{i}\"{CheckName(ev.Name)}\"");
+                lines.Add($"{i}\"{ev.Name}\"");
                 lines.Add($"{i}\t{ev.Ms.ToString(CultureInfo.InvariantCulture)}");
                 lines.Add($"{i}\t{ev.Position}");
             }
@@ -159,14 +184,33 @@ public static class PoeAmdFile
         return Utf16LeNoBom.GetBytes(string.Join("\r\n", lines));
     }
 
-    private static string CheckName(string name, string paramName = "doc") =>
-        name.AsSpan().IndexOfAny("\"\r\n") >= 0
-            ? throw new ArgumentException($".amd name '{name}' must not contain quotes or line breaks.", paramName)
-            : name;
-
-    private static int ReadInt(string[] lines, int at, int end, string clip, string what)
+    private static string? FindUnwritable(AmdDocument doc)
     {
-        if (at >= end || !int.TryParse(lines[at].Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int value))
+        static bool Breaks(string s) => s.AsSpan().IndexOfAny('\r', '\n') >= 0;
+        static bool BadName(string s) => Breaks(s) || s.Contains('"', StringComparison.Ordinal);
+
+        foreach (AmdClip clip in doc.Clips)
+        {
+            if (BadName(clip.Name) || Breaks(clip.Playback) || Breaks(clip.Indent) || clip.RestLines.Any(Breaks))
+            {
+                return $"clip '{clip.Name}'";
+            }
+
+            foreach (AmdEvent ev in clip.Events)
+            {
+                if (BadName(ev.Name) || Breaks(ev.Position))
+                {
+                    return $"event '{ev.Name}' of clip '{clip.Name}'";
+                }
+            }
+        }
+
+        return doc.TailLines.Any(Breaks) ? "tail" : null;
+    }
+
+    private static int ReadInt(string[] lines, int at, int end, string clip, string what, NumberStyles style)
+    {
+        if (at >= end || !int.TryParse(lines[at].Trim(), style, CultureInfo.InvariantCulture, out int value))
         {
             throw new InvalidDataException($".amd clip '{clip}' has no valid {what} (line {at + 1}).");
         }

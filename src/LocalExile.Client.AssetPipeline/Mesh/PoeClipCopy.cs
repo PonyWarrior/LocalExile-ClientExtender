@@ -1,7 +1,9 @@
 namespace LocalExile.Client.AssetPipeline.Mesh;
 
 /// <summary>The result of <see cref="PoeClipCopy.CopyWithContact"/>.</summary>
-/// <param name="Skeleton">The rig with the new clip appended (write it with <see cref="PoeAstWriter.WriteV7(AstSkeleton)"/>).</param>
+/// <param name="Skeleton">The rig with the new clip appended. Write it with <see cref="PoeAstWriter.WriteV7(AstSkeleton)"/>:
+/// the whole rig, every stock clip included, becomes a version 7 <c>.ast</c>, which carries no lights, no bone flags,
+/// no extra key sets (the fourth to sixth key arrays of a track) and none of the v10+ track flags or second clip names.</param>
 /// <param name="Amd">The <c>.amd</c> with the new clip appended (write it with <see cref="PoeAmdFile.Write"/>).</param>
 /// <param name="Index">The new clip's index in the clip list (the index a server sends to play it).</param>
 /// <param name="LengthMs">The new clip's length in milliseconds (the source clip's length).</param>
@@ -24,8 +26,12 @@ public static class PoeClipCopy
     /// <paramref name="contactFraction"/> of the clip. The new name must sort (ordinal) after every existing clip, so the
     /// copy is appended and every stock clip keeps its index.
     /// </summary>
-    /// <exception cref="ArgumentException">The rig and <c>.amd</c> do not match, a name is not allowed, the fraction is not
-    /// between 0 and 1, or the source clip has no single contact event inside it.</exception>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The fraction is not between 0 and 1, or the contact would round to the
+    /// start or the end of the clip.</exception>
+    /// <exception cref="ArgumentException">The rig and <c>.amd</c> do not match, a name is not allowed, or the source clip
+    /// has no single contact event inside it, no key time, or keys that end more than a frame away from its
+    /// <c>.amd</c> length.</exception>
     public static ClipCopyResult CopyWithContact(
         AstSkeleton skeleton,
         AmdDocument amd,
@@ -93,6 +99,16 @@ public static class PoeClipCopy
         if (frames <= 0f)
         {
             throw new ArgumentException($"Clip '{sourceClip}' has no keys after frame 0, so there is no time to warp.", nameof(sourceClip));
+        }
+
+        // Keys warp by their frame, events by their ms: both must describe the same clip length, or the pose at the new
+        // contact is not the pose of the stock hit.
+        double keysMs = frames * 1000.0 / clip.Fps;
+        if (Math.Abs(keysMs - meta.LengthMs) > 1000.0 / clip.Fps)
+        {
+            throw new ArgumentException(
+                $"Clip '{sourceClip}' keys end at {keysMs:0.#} ms ({frames:0.##} frames at {clip.Fps} fps) but its .amd length is {meta.LengthMs} ms; they must agree within a frame.",
+                nameof(sourceClip));
         }
 
         double from = (double)contacts[0].Ms / meta.LengthMs;

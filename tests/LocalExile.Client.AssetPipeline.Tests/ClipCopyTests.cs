@@ -73,6 +73,9 @@ public sealed class ClipCopyTests
 
     [Theory]
     [InlineData("nope", "version N")]
+    [InlineData("version 9|0", "N from 1 to 5")]
+    [InlineData("version 3|1|\"a\"|\tonce|\t100|\t-1", "no valid event count")]
+    [InlineData("version 3|1|\"a\"|\tonce|\t-100|\t0", "no valid length")]
     [InlineData("version 3|3|\"walk\"|\tloop|\t800|\t0|\t0", "count line says 3 clips, found 1")]
     [InlineData("version 3|1|\"walk\"|\tloop|\t800|\t2|\t\"contact\"", "declares 2 events")]
     [InlineData("version 3|1|\"walk\"|\tloop|\tlong|\t0", "no valid length")]
@@ -84,6 +87,44 @@ public sealed class ClipCopyTests
     {
         var ex = Assert.Throws<InvalidDataException>(() => PoeAmdFile.Read(AmdBytes(text.Split('|'))));
         Assert.Contains(message, ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AmdReadRejectsLfLineEnds()
+    {
+        byte[] lf = new UnicodeEncoding(false, false).GetBytes(string.Join("\n", AmdLines));
+        var ex = Assert.Throws<InvalidDataException>(() => PoeAmdFile.Read(lf));
+        Assert.Contains("CRLF", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AmdKeepsNegativeEventTimes()
+    {
+        string[] lines = [.. AmdLines];
+        lines[7] = "\t\t-20";
+        Assert.Equal(-20, PoeAmdFile.Read(AmdBytes(lines)).Clips[0].Events[0].Ms);
+    }
+
+    [Fact]
+    public void AnAppendedClipGoesBeforeTheFinalLineEnd()
+    {
+        ClipCopyResult r = PoeClipCopy.CopyWithContact(Rig(), Amd(), "attack", "zz_new", 0.8);
+        string text = new UnicodeEncoding(false, false).GetString(PoeAmdFile.Write(r.Amd));
+        Assert.DoesNotContain("\r\n\r\n", text, StringComparison.Ordinal);
+        Assert.EndsWith("\t0.25 0.5\r\n", text, StringComparison.Ordinal);
+        Assert.Equal([""], r.Amd.TailLines);
+    }
+
+    [Fact]
+    public void AnAppendedClipGoesBeforeTheBoneGroups()
+    {
+        string[] v5 = [.. AmdLines[..^1], "BoneGroups 1", "\"arm\"", "1", "arm", ""];
+        v5[0] = "version 5";
+        ClipCopyResult r = PoeClipCopy.CopyWithContact(Rig(), PoeAmdFile.Read(AmdBytes(v5)), "attack", "zz_new", 0.8);
+        string text = new UnicodeEncoding(false, false).GetString(PoeAmdFile.Write(r.Amd));
+        Assert.True(text.IndexOf("\"zz_new\"", StringComparison.Ordinal) < text.IndexOf("BoneGroups", StringComparison.Ordinal));
+        Assert.EndsWith("\r\narm\r\n", text, StringComparison.Ordinal);
+        Assert.Equal(3, PoeAmdFile.Read(PoeAmdFile.Write(r.Amd)).Clips.Count);
     }
 
     [Fact]
@@ -102,6 +143,26 @@ public sealed class ClipCopyTests
         AmdDocument bad = doc with { Clips = [doc.Clips[0] with { Name = "a\"b" }] };
         var ex = Assert.Throws<ArgumentException>(() => PoeAmdFile.Write(bad));
         Assert.Equal("doc", ex.ParamName);
+    }
+
+    [Fact]
+    public void AmdWriteRejectsALineBreakInAnyString()
+    {
+        AmdDocument doc = Amd();
+        AmdClip c = doc.Clips[0];
+        AmdDocument[] bad =
+        [
+            doc with { Clips = [c with { Events = [c.Events[0] with { Position = "0 0\n0" }] }] },
+            doc with { Clips = [c with { Events = [c.Events[0] with { Name = "con\rtact" }] }] },
+            doc with { Clips = [c with { Playback = "once\r\n" }] },
+            doc with { Clips = [c with { Indent = "\n" }] },
+            doc with { Clips = [c with { RestLines = ["\t0\r\n\"x\""] }] },
+            doc with { TailLines = ["Bone\nGroups"] },
+        ];
+        foreach (AmdDocument d in bad)
+        {
+            Assert.Throws<ArgumentException>(() => PoeAmdFile.Write(d));
+        }
     }
 
     [Fact]
@@ -203,6 +264,25 @@ public sealed class ClipCopyTests
         AmdDocument other = amd with { Clips = [amd.Clips[1], amd.Clips[0]] };
         var mismatch = Assert.Throws<ArgumentException>(() => PoeClipCopy.CopyWithContact(Rig(), other, "attack", "zz_new", 0.8));
         Assert.Contains("different clips", mismatch.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(1033, true)]
+    [InlineData(967, true)]
+    [InlineData(1034, false)]
+    [InlineData(966, false)]
+    public void CopyNeedsKeysAndAmdLengthToAgreeWithinAFrame(int amdLengthMs, bool ok)
+    {
+        AmdDocument amd = Amd();
+        AmdDocument other = amd with { Clips = [amd.Clips[0] with { LengthMs = amdLengthMs }, amd.Clips[1]] };
+        if (ok)
+        {
+            Assert.Equal(2, PoeClipCopy.CopyWithContact(Rig(), other, "attack", "zz_new", 0.8).Index);
+            return;
+        }
+
+        var ex = Assert.Throws<ArgumentException>(() => PoeClipCopy.CopyWithContact(Rig(), other, "attack", "zz_new", 0.8));
+        Assert.Contains("keys end at 1000 ms", ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]

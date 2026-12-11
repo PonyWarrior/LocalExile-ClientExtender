@@ -108,8 +108,10 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 # 1g. Copy a stock attack clip with its "contact" moved (the hit lands at 0.85 of the clip instead of 0.64).
 #     The copy keeps the clip length: the wind-up is stretched to end at --contact, the follow-through fills the rest,
 #     and every key and .amd event moves with it. --name must sort after every clip of the rig (zz_...) so stock clips
-#     keep their indices; the output prints the new clip's index, length and contact in ms. The rig is written as
-#     .ast v7 (no lights: rigs with lights are refused; bone flags are dropped) into --out, never over the input.
+#     keep their indices; the output prints the new clip's index, length and contact in ms. The whole rig, every clip,
+#     is re-written as .ast v7 into --out (never over the input): no lights (such rigs are refused), no bone flags, no
+#     extra key sets (a track's 4th-6th key arrays), no v10+ track flags or second clip names. A clip whose keys end
+#     more than a frame away from its .amd length is refused.
 #     Point the monster's .act at the new clip in the mod's client files. The server times hits from its own data,
 #     so the mod must also tell the server the new clip's index and contact.
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
