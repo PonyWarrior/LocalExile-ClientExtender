@@ -275,16 +275,13 @@ public static class PoeGlbRoundTrip
         {
             PoeGlbShape sa = aShapes[s], sb = b.Shapes[s];
             string importerName = ImporterShapeName(sa.Name, s, importerNames);
-            if (sa.Name != sb.Name)
+            if (sb.Name != importerName)
             {
-                if (sb.Name == importerName)
-                {
-                    renamedShapes++;
-                }
-                else
-                {
-                    problems.Add($"shape {s} name '{sa.Name}' -> '{sb.Name}'");
-                }
+                problems.Add($"shape {s} name '{sa.Name}' -> '{sb.Name}' (the importer writes '{importerName}')");
+            }
+            else if (sa.Name != sb.Name)
+            {
+                renamedShapes++;
             }
 
             if (sa.MaterialPath is not null && !string.Equals(sa.MaterialPath, sb.MaterialPath, StringComparison.OrdinalIgnoreCase))

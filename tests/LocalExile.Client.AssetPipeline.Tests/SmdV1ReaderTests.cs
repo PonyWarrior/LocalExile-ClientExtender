@@ -369,6 +369,22 @@ public sealed class SmdV1ReaderTests
         }
     }
 
+    [Theory]
+    [InlineData("bodyShape", true)] // already importer form, repeat numbered: accepted
+    [InlineData("bodyShape", false, "bodyShape")] // repeat not numbered: rejected even though nothing changed
+    public void RoundTripChecksNamesAlreadyInImporterForm(string first, bool accepted, string second = "bodyShape1")
+    {
+        PoeSmdMesh mesh = PoeSmdWriter.Read(BuildV1(Vertices(), QuadIndices, [("bodyShape", 0), ("bodyShape", 1)]));
+        PoeGlbMeshInput a = PoeGlbMeshInput.FromSmd(mesh, []);
+        string[] names = [first, second];
+        PoeGlbMeshInput b = a with { Shapes = [.. a.Shapes.Select((s, i) => s with { Name = names[i] })] };
+        List<string> problems = [], warnings = [];
+        float pos = 0f, uv = 0f, nrm = 0f, w = 0f;
+        PoeGlbRoundTrip.CompareMesh(a, null, b, null, problems, warnings, ref pos, ref uv, ref nrm, ref w);
+        Assert.Equal(accepted ? 0 : 1, problems.Count);
+        Assert.Equal(accepted, warnings.Any(x => x.StartsWith("1 shape name(s)", StringComparison.Ordinal)));
+    }
+
     [Fact]
     public void RoundTripChecksAV1MeshWithItsRig()
     {
