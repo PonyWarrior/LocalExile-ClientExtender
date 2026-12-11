@@ -41,18 +41,21 @@ one; to try it, add this after `SkinMesh` inside `client { }`:
 	}
 ```
 
-- `name` is a clip of the stock rig. The stock `.act` names them (`idle`, `attack`, `flinch`, `walk`, `death` and
-  `bite` for this zombie), and the stock `.ao` also uses `death_dismember`.
+- `name` is a clip of the stock rig. The stock `.act` names them (`idle`, `attack`, `flinch`, `walk`, `death` and `bite`
+  for this zombie), and the stock `.ao` also uses `death_dismember`.
 - `time` is the point in the clip where the sound starts (stock values look like seconds; they go past 1.0).
-- `bone_name` is the rig bone the sound plays at. It is optional: some stock events leave it out. Stock events also set
-  `volume`, `priority` and `min_pitch`/`max_pitch`; copy them from the `.ao` you take the name from.
+- `bone_name` is a bone of this rig that the sound plays at (the zombie's stock events use `jnt_head`, `jnt_midTorso`
+  and `root`). It is optional: some stock events leave it out.
 - `filename` must be a sound the game already has. Copy it from any monster's `.ao`, not only the parent's (this one is
-  the Pale Walker's `Aggro`), exactly as written there, including any `.ogg` or `$(#)`: the game looks the whole
-  string up as an FMOD event. List the monster `.ao` files with
-  `inspect bundles2 <Client> --prefix Metadata/Monsters/` (getting-started step 6).
+  the Pale Walker's `Aggro`), exactly as written there, including any `.ogg` or `$(#)`: the game looks the whole string
+  up as an FMOD event. Stock events also set `volume`, `priority` and `min_pitch`/`max_pitch`; those can be copied along
+  with the name.
+- To find names, list the monster `.ao` files with `dotnet run --project src/LocalExile.Client.Cli -- inspect bundles2
+  <Client> --prefix Metadata/Monsters/`. The CLI lists files but does not extract them; read one with
+  `GameArchiveReader.Open(<Client>).ReadFile(<path>)` (the `.ao` is UTF-16LE text) or any Bundles2 extractor.
 - The game's sound effects live in its FMOD banks (`FMOD/Desktop/*.bank`), not in loose files. A name that is not
-  already in the banks is silent, with or without `.ogg`: the client's FMOD lookup fails (`ERR_EVENT_NOTFOUND`) and
-  the clip plays without it. This holds even if the mod ships an `.ogg` file of that name: the file is never read.
+  already in the banks is silent, with or without `.ogg`: the client's FMOD lookup fails (`ERR_EVENT_NOTFOUND`) and the
+  clip plays without it. This holds even if the mod ships an `.ogg` file of that name: the file is never read.
 - The block is JSON inside a string. A JSON error brings up a client exception window when the monster loads, for
   example `"Metadata/Monsters/Mods/checker-corpse/CheckerCorpse@1": Missing a name for object member.`
 
@@ -89,9 +92,9 @@ Needs a server with `MonsterCatalog.Variety.TimingFrom` and `ContentRowMap`.
 
 ## Limits
 
-- The rig, animations and effects are the stock monster's: this re-skins, it does not add a skeleton. The `.ao` can
-  add sounds that the game already has (see "Adding a sound"), but a `SoundEvents` entry cannot play a new one; a
-  mod's own `.ogg` needs a client DLL that plays it through `IAudioService` (see the content guide).
+- The rig, animations and effects are the stock monster's: this re-skins, it does not add a skeleton. The `.ao` can add
+  sounds that the game already has (see "Adding a sound"), but a `SoundEvents` entry cannot play a new one; a mod's own
+  `.ogg` needs a client DLL that plays it through `IAudioService` (see the content guide).
 - Another mod that appends to `MonsterVarieties` can move the row. The server half reads the row map when it loads, so
   reload it (save its file or restart the server) after every client re-merge.
 - Change the texture or mesh by replacing files under `client/` and reinstalling the mod (or re-copying `client/`); the
